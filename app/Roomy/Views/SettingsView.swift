@@ -59,13 +59,15 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            // The last thing in the list, so nothing scrolls under it.
+            SwiftUI.Section {
+                Button("Show the Welcome Again") { store.hasSeenIntro = false }
+                    .buttonStyle(.link)
+                    .frame(maxWidth: .infinity)
+            }
+            .listRowBackground(Color.clear)
         }
         .formStyle(.grouped)
-        .safeAreaInset(edge: .bottom) {
-            Button("Show the Welcome Again") { store.hasSeenIntro = false }
-                .buttonStyle(.link)
-                .padding(.bottom, 12)
-        }
         .frame(width: 480)
     }
 

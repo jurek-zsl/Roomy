@@ -105,10 +105,12 @@ struct UninstallView: View {
             case .idle:
                 ContentUnavailableView("Pick an app", systemImage: "app.badge.checkmark",
                                        description: Text("Roomy shows the app and every file it keeps around your Mac: caches, settings, containers, logs and login items. You choose what goes to the Trash."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .loading:
                 ProgressView("Finding its files…").frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed(let why):
                 ContentUnavailableView("Couldn't look at this app", systemImage: "exclamationmark.triangle", description: Text(why))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
                 if let plan = uninstaller.plan { planView(plan) }
             }
