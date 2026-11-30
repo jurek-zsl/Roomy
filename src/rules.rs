@@ -29,6 +29,9 @@ pub enum Check {
     LockFree(String),
     /// No running process may be using a package from this npx folder.
     NpxIdle,
+    /// No running process may run from this part of uv's cache, and no uv
+    /// command that writes to the cache may be running.
+    UvIdle,
     /// The app that owns this `Application Support/<App>/...` folder must
     /// not be running.
     AppNotRunning,
@@ -46,6 +49,7 @@ impl Check {
         match (name, arg) {
             ("git-ignored", None) => Ok(Check::GitIgnored),
             ("npx-idle", None) => Ok(Check::NpxIdle),
+            ("uv-idle", None) => Ok(Check::UvIdle),
             ("app-not-running", None) => Ok(Check::AppNotRunning),
             ("not-running", Some(a)) if !a.is_empty() => Ok(Check::NotRunning(a.to_string())),
             ("lock-free", Some(a)) if !a.is_empty() => Ok(Check::LockFree(a.to_string())),

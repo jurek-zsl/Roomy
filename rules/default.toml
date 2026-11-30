@@ -76,6 +76,18 @@ verify = ["not-running:pnpm"]
 clean = "pnpm store prune"
 
 [[rule]]
+id = "uv-cache-part"
+name = "uv cached package"
+category = "package-cache"
+risk = "safe"
+explain = "A package or tool environment in uv's cache that nothing runs from. Listed when the whole cache is busy, for example because an MCP server runs through uvx all day. uv downloads it again when needed."
+# The whole cache (uv-cache) wins when it's free; these only show while it's
+# locked, and the running tool's own folder stays.
+match = { path = ["~/.cache/uv/archive-v0/*", "~/.cache/uv/sdists-v10", "~/.cache/uv/simple-v27", "~/.cache/uv/builds-v0"] }
+verify = ["uv-idle"]
+clean = "rm -rf {path}"
+
+[[rule]]
 id = "uv-cache"
 name = "uv Python cache"
 category = "package-cache"
@@ -391,6 +403,129 @@ match = { dir_name = ".godot", sibling = ["project.godot"] }
 verify = ["git-ignored", "not-running:Godot", "project-idle:7"]
 clean = "rm -rf {path}"
 
+# Tool caches inside projects (the folder names Cleana also looks for).
+# Each one is rebuilt the next time its tool runs.
+
+[[rule]]
+id = "pytest-cache"
+name = "pytest cache"
+category = "build-output"
+risk = "safe"
+explain = "pytest's record of the last test run. pytest makes it again."
+match = { dir_name = ".pytest_cache" }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "mypy-cache"
+name = "mypy cache"
+category = "build-output"
+risk = "safe"
+explain = "mypy's type-check cache. mypy builds it again, a little slower the first time."
+match = { dir_name = ".mypy_cache" }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "ruff-cache"
+name = "Ruff cache"
+category = "build-output"
+risk = "safe"
+explain = "Ruff's lint cache. Ruff makes it again."
+match = { dir_name = ".ruff_cache" }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "tox-envs"
+name = "tox environments"
+category = "build-output"
+risk = "safe"
+explain = "Virtual environments tox made to run tests. tox makes them again."
+match = { dir_name = ".tox", sibling = ["tox.ini", "pyproject.toml", "setup.cfg"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "nox-envs"
+name = "nox environments"
+category = "build-output"
+risk = "safe"
+explain = "Virtual environments nox made to run sessions. nox makes them again."
+match = { dir_name = ".nox", sibling = ["noxfile.py"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "dart-tool"
+name = "Dart and Flutter tool files"
+category = "build-output"
+risk = "safe"
+explain = "Package config and build cache of a Dart or Flutter project. `dart pub get` or `flutter pub get` makes it again."
+match = { dir_name = ".dart_tool", sibling = ["pubspec.yaml"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "angular-cache"
+name = "Angular build cache"
+category = "build-output"
+risk = "safe"
+explain = "The Angular CLI's build cache. The next build makes it again."
+match = { dir_name = ".angular", sibling = ["angular.json"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "zig-cache"
+name = "Zig build cache"
+category = "build-output"
+risk = "safe"
+explain = "Zig's build cache. `zig build` makes it again."
+match = { dir_name = ".zig-cache", sibling = ["build.zig"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "stack-work"
+name = "Haskell Stack build"
+category = "build-output"
+risk = "safe"
+explain = "Build output of a Haskell Stack project. `stack build` makes it again."
+match = { dir_name = ".stack-work", sibling = ["stack.yaml"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "terragrunt-cache"
+name = "Terragrunt cache"
+category = "build-output"
+risk = "safe"
+explain = "Modules and providers Terragrunt downloaded. It downloads them again on the next run."
+match = { dir_name = ".terragrunt-cache", sibling = ["terragrunt.hcl"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "nyc-output"
+name = "Test coverage data"
+category = "build-output"
+risk = "safe"
+explain = "Raw coverage data nyc or Istanbul wrote during tests. The next test run writes it again."
+match = { dir_name = ".nyc_output", sibling = ["package.json"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "docusaurus-cache"
+name = "Docusaurus build cache"
+category = "build-output"
+risk = "safe"
+explain = "Files Docusaurus generates while building the site. The next build makes them again."
+match = { dir_name = ".docusaurus", sibling = ["docusaurus.config.js", "docusaurus.config.ts", "docusaurus.config.mjs"] }
+verify = ["git-ignored", "project-idle:7"]
+clean = "rm -rf {path}"
+
 # ---------------------------------------------------------------------------
 # D. Updater leftovers and old versions
 # ---------------------------------------------------------------------------
@@ -469,6 +604,26 @@ category = "leftover"
 risk = "review"
 explain = "Older Claude Code version. Claude Code keeps a few for rollback and may clean them itself."
 match = { path = "~/.local/share/claude/versions/*", keep_newest = 2 }
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "cursor-agent-old-version"
+name = "Old Cursor CLI version"
+category = "leftover"
+risk = "review"
+explain = "Older version of the Cursor command-line agent, left behind by updates. The newest two are kept."
+match = { path = "~/.local/share/cursor-agent/versions/*", keep_newest = 2 }
+verify = ["not-running:cursor-agent"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "raea-previous-version"
+name = "Previous raea version"
+category = "leftover"
+risk = "review"
+explain = "A full copy of the raea version you had before the last update, kept so the update can be undone. raea.app itself is not touched."
+match = { path = "~/.raea/update/previous" }
+verify = ["not-running:raea"]
 clean = "rm -rf {path}"
 
 # ---------------------------------------------------------------------------
@@ -660,6 +815,16 @@ explain = "Export templates for older Godot versions. The newest is kept."
 match = { path = "~/Library/Application Support/Godot/export_templates/*", keep_newest = 1 }
 verify = ["not-running:Godot"]
 clean = "rm -rf {path}"
+
+[[rule]]
+id = "xctest-devices"
+name = "Xcode test clones"
+category = "developer"
+risk = "safe"
+explain = "Simulator clones Xcode makes to run tests in parallel. Xcode clones them again for the next parallel test run."
+match = { path = "~/Library/Developer/XCTestDevices" }
+verify = ["not-running:Simulator", "not-running:Xcode", "not-running:xcodebuild"]
+clean = "xcrun simctl --set testing delete all"
 
 # ---------------------------------------------------------------------------
 # F. Temp

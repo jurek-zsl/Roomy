@@ -244,6 +244,7 @@ pub fn run(opts: &ScanOptions) -> Vec<Finding> {
         .filter(|f| f.bytes_on_disk > 0)
         .collect();
     subtract_nested(&mut findings, &opts.rules);
+    fold_parts(&mut findings, &opts.rules);
     findings.sort_by(|a, b| b.bytes_freed.cmp(&a.bytes_freed).then(a.path.cmp(&b.path)));
     findings
 }
@@ -293,6 +294,81 @@ pub fn subtract_nested(findings: &mut [Finding], rules: &[Rule]) {
             ));
         }
     }
+}
+
+/// Some rules list the parts of a folder another rule takes whole (the
+/// packages in uv's cache). When the whole folder can be cleaned now, the
+/// parts are dropped: cleaning it takes them too. When it can't (a lock is
+/// held), the parts that can go are listed on their own, and the folder
+/// shows only the rest, so nothing is counted twice.
+pub fn fold_parts(findings: &mut Vec<Finding>, rules: &[Rule]) {
+    let stale: HashSet<&str> = rules
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.target,
+                rules::Target::Finder {
+                    kind: rules::FinderKind::StaleProjects,
+                    ..
+                }
+            )
+        })
+        .map(|r| r.id.as_str())
+        .collect();
+    let parents: Vec<usize> = (0..findings.len())
+        .filter(|&i| !stale.contains(findings[i].rule.as_str()))
+        .filter(|&i| {
+            findings
+                .iter()
+                .any(|f| f.path != findings[i].path && f.path.starts_with(&findings[i].path))
+        })
+        .collect();
+    let mut drop = vec![false; findings.len()];
+    for &i in &parents {
+        let whole_ready = findings[i].status == Status::Ready;
+        let (mut freed, mut disk, mut n) = (0, 0, 0);
+        for (j, f) in findings.iter().enumerate() {
+            if j != i && f.path != findings[i].path && f.path.starts_with(&findings[i].path) {
+                if whole_ready {
+                    drop[j] = true;
+                } else if f.status == Status::Ready {
+                    freed += f.bytes_freed;
+                    disk += f.bytes_on_disk;
+                    n += 1;
+                } else {
+                    drop[j] = true;
+                }
+            }
+        }
+        if n > 0 {
+            let p = &mut findings[i];
+            p.bytes_freed = p.bytes_freed.saturating_sub(freed);
+            p.bytes_on_disk = p.bytes_on_disk.saturating_sub(disk);
+            let what = if n == 1 {
+                "part not in use (".to_string()
+            } else {
+                format!("parts not in use (")
+            };
+            let verb = if n == 1 {
+                "can go now and is"
+            } else {
+                "can go now and are"
+            };
+            let d = p.detail.get_or_insert_default();
+            if !d.is_empty() {
+                d.push(' ');
+            }
+            d.push_str(&format!(
+                "{n} {what}{}) {verb} listed separately.",
+                report::human_bytes(freed)
+            ));
+        }
+    }
+    let mut k = 0;
+    findings.retain(|_| {
+        k += 1;
+        !drop[k - 1]
+    });
 }
 
 /// Where developer tools usually live. An app opened from Finder only gets
@@ -442,6 +518,45 @@ match = { finder = "app-caches", min_mb = 1 }
             detail: Some("Last commit 1 year ago.".into()),
             label: None,
         }
+    }
+
+    #[test]
+    fn parts_of_a_blocked_cache_are_counted_once() {
+        let mut whole = f("uv-cache", "/h/.cache/uv", 3_000);
+        whole.status = Status::Blocked;
+        whole.detail = None;
+        let mut busy = f("uv-cache-part", "/h/.cache/uv/archive-v0/run", 500);
+        busy.status = Status::Blocked;
+        let mut v = vec![
+            whole,
+            f("uv-cache-part", "/h/.cache/uv/archive-v0/a", 1_000),
+            busy,
+            f("npm-cache", "/h/.npm/_cacache", 70),
+        ];
+        fold_parts(&mut v, &[]);
+        let paths: Vec<_> = v.iter().map(|f| f.path.to_str().unwrap()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/h/.cache/uv",
+                "/h/.cache/uv/archive-v0/a",
+                "/h/.npm/_cacache"
+            ]
+        );
+        assert_eq!(v[0].bytes_freed, 2_000);
+        assert_eq!(
+            v[0].detail.as_deref(),
+            Some("1 part not in use (1 KB) can go now and is listed separately.")
+        );
+
+        // A free cache is cleaned whole: its parts aren't listed.
+        let mut v = vec![
+            f("uv-cache", "/h/.cache/uv", 3_000),
+            f("uv-cache-part", "/h/.cache/uv/archive-v0/a", 1_000),
+        ];
+        fold_parts(&mut v, &[]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].bytes_freed, 3_000);
     }
 
     #[test]

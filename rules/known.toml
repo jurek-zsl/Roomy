@@ -806,6 +806,14 @@ kind = "appData"
 regrows = "no"
 
 [[folder]]
+path = "~/Library/Autosave Information"
+name = "Unsaved documents"
+owner = "macOS"
+what = "Copies of documents you haven't saved yet, so apps can bring them back after a crash. Deleting them loses that unsaved work."
+kind = "userFiles"
+regrows = "no"
+
+[[folder]]
 path = "~/Library/Saved Application State"
 name = "Saved window state"
 owner = "macOS"
@@ -908,6 +916,15 @@ owner = "Xcode"
 what = "Xcode's builds, device support files, archives and settings."
 kind = "appData"
 regrows = "no"
+
+[[folder]]
+path = "~/Library/Developer/XCTestDevices"
+name = "Xcode test clones"
+owner = "Xcode"
+what = "Copies of simulators Xcode makes to run tests in parallel. Xcode makes them again for the next parallel run."
+kind = "cache"
+regrows = "yes"
+how = "xcrun simctl --set testing delete all"
 
 [[folder]]
 path = "~/Library/Developer/CoreSimulator/Devices"
@@ -2033,6 +2050,15 @@ kind = "cache"
 regrows = "yes"
 how = "mise cache clear"
 
+[[folder]]
+path = ["~/vitasdk", "/usr/local/vitasdk"]
+name = "PS Vita SDK"
+owner = "VitaSDK"
+what = "The compiler, libraries and tools for building PlayStation Vita homebrew. It only comes back if you install VitaSDK again."
+kind = "toolchain"
+regrows = "no"
+how = "Reinstall with vdpm if you need it again"
+
 # ===========================================================================
 # Containers and virtual machines
 # ===========================================================================
@@ -2256,6 +2282,33 @@ what = "Claude Code versions the installer downloaded. The newest one is the cla
 kind = "toolchain"
 regrows = "no"
 how = "claude update"
+
+[[folder]]
+path = "~/.local/share/cursor-agent/versions"
+name = "Cursor CLI versions"
+owner = "Cursor"
+what = "Versions of the Cursor command-line agent its installer downloaded. The newest one is the cursor-agent command; older ones are left behind by updates."
+kind = "toolchain"
+regrows = "no"
+how = "Remove old version folders and keep the newest"
+
+[[folder]]
+path = "~/.raea/update/previous"
+name = "Previous raea version"
+owner = "raea"
+what = "A full copy of the raea app from before its last update, kept so the update can be undone. raea itself runs from /Applications."
+kind = "installers"
+regrows = "no"
+how = "Delete it once the new version works"
+
+[[folder]]
+path = "~/.raea"
+name = "raea data"
+broad = true
+owner = "raea"
+what = "raea's sessions, renders, library and update files."
+kind = "appData"
+regrows = "no"
 
 [[folder]]
 path = ["~/.local/share/claude", "~/.claude/local"]

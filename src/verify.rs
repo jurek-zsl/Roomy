@@ -141,6 +141,11 @@ pub fn verify(checks: &[Check], path: &Path, env: &Env, home: &Path) -> Verdict 
                     return Verdict::blocked(format!("`{pkg}` from here is running"));
                 }
             }
+            Check::UvIdle => {
+                if let Some(why) = uv_part_in_use(path, env) {
+                    return Verdict::blocked(why);
+                }
+            }
             Check::ProjectIdle(days) => {
                 if let Some(ago) = project_last_touched(path).and_then(|t| t.elapsed().ok()) {
                     let d = ago.as_secs() / 86400;
@@ -315,10 +320,91 @@ fn npx_package_in_use(dir: &Path, env: &Env) -> Option<String> {
         .cloned()
 }
 
+/// Why a part of uv's cache can't go right now: a program runs from it, uv
+/// is still writing it, or a uv command that installs is running.
+fn uv_part_in_use(dir: &Path, env: &Env) -> Option<String> {
+    let name = dir.file_name()?.to_string_lossy();
+    if name.starts_with('.') {
+        return Some("uv is still writing it".to_string());
+    }
+    let dir_str = dir.to_string_lossy();
+    let inside = format!("{dir_str}/");
+    if let Some(a) = env
+        .args
+        .iter()
+        .find(|a| a.contains(inside.as_str()) || a.split_whitespace().any(|w| w == dir_str))
+    {
+        let prog = a.split_whitespace().next().unwrap_or("");
+        let prog = prog.rsplit('/').next().unwrap_or(prog);
+        return Some(format!("`{prog}` from here is running"));
+    }
+    // Long-running `uvx` and `uv run` only read the cache once started.
+    // Anything else (pip, sync, add, tool install, ...) may be writing to it.
+    const WRITES: &[&str] = &[
+        "pip", "sync", "add", "remove", "lock", "venv", "build", "cache", "python", "export",
+        "init", "self",
+    ];
+    for a in &env.args {
+        let mut w = a.split_whitespace();
+        let prog = w.next().unwrap_or("");
+        if prog.rsplit('/').next() != Some("uv") {
+            continue;
+        }
+        match (w.next(), w.next()) {
+            (Some("tool"), Some(sub)) if sub != "uvx" && sub != "run" => {}
+            (Some(sub), _) if WRITES.contains(&sub) => {}
+            _ => continue,
+        }
+        return Some("uv is installing something right now".to_string());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn uv_part_blocks_only_while_used() {
+        let p = Path::new("/h/.cache/uv/archive-v0/kSB8");
+        let other = Path::new("/h/.cache/uv/archive-v0/abc");
+        let env = Env::from_parts(
+            &["uv", "python3.15"],
+            &[
+                "/h/.local/bin/uv tool uvx mcp-for-blender",
+                "/h/.cache/uv/archive-v0/kSB8/bin/python /h/.cache/uv/archive-v0/kSB8/bin/mcp",
+            ],
+        );
+        let c = [Check::UvIdle];
+        let v = verify(&c, p, &env, Path::new("/h"));
+        assert_eq!(v.status, Status::Blocked);
+        assert_eq!(v.reason.as_deref(), Some("`python` from here is running"));
+        assert_eq!(
+            verify(&c, other, &env, Path::new("/h")).status,
+            Status::Ready
+        );
+        let tmp = Path::new("/h/.cache/uv/archive-v0/.tmpXy");
+        assert_eq!(
+            verify(&c, tmp, &env, Path::new("/h")).status,
+            Status::Blocked
+        );
+        let installing = Env::from_parts(&["uv"], &["uv pip install torch"]);
+        assert_eq!(
+            verify(&c, other, &installing, Path::new("/h")).status,
+            Status::Blocked
+        );
+        let tool = Env::from_parts(&["uv"], &["/opt/homebrew/bin/uv tool install ruff"]);
+        assert_eq!(
+            verify(&c, other, &tool, Path::new("/h")).status,
+            Status::Blocked
+        );
+        let run = Env::from_parts(&["uv"], &["uv run server.py"]);
+        assert_eq!(
+            verify(&c, other, &run, Path::new("/h")).status,
+            Status::Ready
+        );
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
