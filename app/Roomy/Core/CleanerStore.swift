@@ -506,6 +506,33 @@ final class CleanerStore {
         }
     }
 
+    /// Move one of the map's large files to the Trash. Only files in the home
+    /// folder; returns why it didn't work, or nil. A file that's already gone
+    /// leaves the list too.
+    func trashLargeFile(
+        _ file: LargeFile,
+        home: String = NSHomeDirectory(),
+        trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) async -> String? {
+        guard file.canTrash(home: home) else {
+            return "Roomy only moves files from your home folder to the Trash."
+        }
+        let url = URL(fileURLWithPath: file.path)
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            diskMap?.largeFiles.removeAll { $0.id == file.id }
+            return "\(file.name) isn't there anymore."
+        }
+        do {
+            try trash(url)
+        } catch {
+            return error.localizedDescription
+        }
+        diskMap?.largeFiles.removeAll { $0.id == file.id }
+        mapIsStale = true
+        refreshFree()
+        return nil
+    }
+
     /// Everything in "Safe now" from the last scan (the menu bar button).
     func cleanSafe() async {
         await clean(items(.safeNow))

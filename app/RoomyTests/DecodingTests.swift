@@ -97,3 +97,32 @@ private let scanJSON = """
     #expect(m.roots[0].children[1].kind == .other)
     #expect(m.roots[0].children[0].id != m.roots[0].id, "a grouped row has its own id")
 }
+
+@Test func decodesFileLeavesAndLargeFiles() throws {
+    let json = #"""
+    {"mapped_bytes": 6000000000, "cleanable_bytes": 0, "elapsed_ms": 10,
+     "roots": [{"path": "/Users/me", "name": "/Users/me", "kind": "folder", "bytes": 6000000000, "cleanable": 0,
+                "children": [{"path": "/Users/me/Movies/x.mov", "name": "x.mov", "kind": "file",
+                              "bytes": 5000000000, "cleanable": 0, "children": []}]}],
+     "large_files": [{"path": "/Users/me/Movies/x.mov", "bytes": 5000000000, "modified": 1764400000, "cleanable": 0}]}
+    """#
+    let m = try DiskMap.decode(Data(json.utf8))
+    #expect(m.roots[0].children[0].kind == .file)
+    #expect(m.roots[0].children[0].canOpen == false)
+    let f = try #require(m.largeFiles.first)
+    #expect(f.name == "x.mov")
+    #expect(f.folder == "/Users/me/Movies")
+    #expect(f.modified == Date(timeIntervalSince1970: 1_764_400_000))
+}
+
+@Test func mapWithoutLargeFilesStillDecodes() throws {
+    let json = #"{"mapped_bytes": 1, "cleanable_bytes": 0, "elapsed_ms": 1, "roots": []}"#
+    #expect(try DiskMap.decode(Data(json.utf8)).largeFiles == [])
+}
+
+@Test func onlyHomeFilesCanBeTrashed() {
+    func file(_ p: String) -> LargeFile { LargeFile(path: p, bytes: 1, modified: .now, cleanable: 0) }
+    #expect(file("/Users/me/a.bin").canTrash(home: "/Users/me"))
+    #expect(!file("/private/var/vm/swapfile0").canTrash(home: "/Users/me"))
+    #expect(!file("/Users/meow/a.bin").canTrash(home: "/Users/me"))
+}

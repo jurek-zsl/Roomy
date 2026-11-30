@@ -67,7 +67,49 @@ struct Finding: Decodable, Sendable, Equatable, Identifiable {
 // MARK: - Space map (`map --json`)
 
 enum MapKind: String, Decodable, Sendable {
-    case folder, bundle, personal, files, other, unreadable
+    case folder, bundle, personal, file, files, other, unreadable
+}
+
+/// One of the biggest files on the disk (`large_files` in `map --json`).
+struct LargeFile: Decodable, Sendable, Equatable, Identifiable, Hashable {
+    let path: String
+    let bytes: Int64
+    /// Last changed.
+    let modified: Date
+    /// How much of it Roomy's scan can free.
+    let cleanable: Int64
+    /// What Roomy's list of known folders says its folder is.
+    var known: KnownFolder? = nil
+
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+    var folder: String { (path as NSString).deletingLastPathComponent }
+
+    /// Only files in your home folder can be moved to the Trash from the list;
+    /// the rest (swap, system assets, Homebrew) are managed by macOS or a tool.
+    func canTrash(home: String) -> Bool {
+        let home = home.hasSuffix("/") ? String(home.dropLast()) : home
+        return !home.isEmpty && path.hasPrefix(home + "/")
+    }
+
+    private enum Keys: String, CodingKey { case path, bytes, modified, cleanable, known }
+
+    init(path: String, bytes: Int64, modified: Date, cleanable: Int64, known: KnownFolder? = nil) {
+        self.path = path
+        self.bytes = bytes
+        self.modified = modified
+        self.cleanable = cleanable
+        self.known = known
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        path = try c.decode(String.self, forKey: .path)
+        bytes = try c.decode(Int64.self, forKey: .bytes)
+        modified = Date(timeIntervalSince1970: try c.decode(Double.self, forKey: .modified))
+        cleanable = try c.decodeIfPresent(Int64.self, forKey: .cleanable) ?? 0
+        known = try c.decodeIfPresent(KnownFolder.self, forKey: .known)
+    }
 }
 
 struct MapNode: Decodable, Sendable, Equatable, Identifiable, Hashable {
@@ -93,6 +135,8 @@ struct DiskMap: Decodable, Sendable, Equatable {
     let cleanableBytes: Int64
     let elapsedMs: Int64
     let roots: [MapNode]
+    /// The biggest files, biggest first. Older engines don't send them.
+    var largeFiles: [LargeFile] = []
 
     /// The top folders: of the disk (`/`) when it's mapped whole, else the roots.
     var places: [MapNode] {
@@ -134,6 +178,24 @@ struct DiskMap: Decodable, Sendable, Equatable {
 
     static func decode(_ data: Data) throws -> DiskMap {
         try engineDecoder().decode(DiskMap.self, from: data)
+    }
+}
+
+extension DiskMap {
+    private enum Keys: String, CodingKey {
+        case totalBytes, usedBytes, freeBytes, mappedBytes, cleanableBytes, elapsedMs, roots, largeFiles
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes)
+        usedBytes = try c.decodeIfPresent(Int64.self, forKey: .usedBytes)
+        freeBytes = try c.decodeIfPresent(Int64.self, forKey: .freeBytes)
+        mappedBytes = try c.decode(Int64.self, forKey: .mappedBytes)
+        cleanableBytes = try c.decode(Int64.self, forKey: .cleanableBytes)
+        elapsedMs = try c.decode(Int64.self, forKey: .elapsedMs)
+        roots = try c.decode([MapNode].self, forKey: .roots)
+        largeFiles = try c.decodeIfPresent([LargeFile].self, forKey: .largeFiles) ?? []
     }
 }
 

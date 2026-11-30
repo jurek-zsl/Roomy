@@ -192,6 +192,7 @@ struct SnapAdvisor: FolderAdvisor {
         apps.map { InstalledApp(path: "/Applications/\($0.0).app", name: $0.0, bundleId: nil, bytes: Int64($0.1)) }
     })
     await u.loadApps()
+    try Snap.render("uninstall-empty", UninstallView(uninstaller: u), size: CGSize(width: 900, height: 620), dark: true)
     await u.select("/Applications/Slack.app")
     u.selectedApp = nil  // a selected row renders black off screen
     for dark in [false, true] {
@@ -210,10 +211,24 @@ struct SnapAdvisor: FolderAdvisor {
 @MainActor @Test func snapshotAutoCleanAndReport() async throws {
     let store = try await scannedStore()
     try Snap.render("settings", SettingsView().environment(store), size: CGSize(width: 480, height: 900))
+    try Snap.render("settings-short", SettingsView().environment(store), size: CGSize(width: 480, height: 600), dark: true)
     await store.loadMap()
     let folders = try #require(store.diskMap).unexplained(min: 300_000_000, limit: 25)
     try Snap.render("report", UnknownReportView(folders: folders), size: CGSize(width: 560, height: 560))
     for dark in [false, true] {
         try Snap.render("map", SpaceMapView().environment(store), size: CGSize(width: 900, height: 760), dark: dark)
+    }
+}
+
+@MainActor @Test func snapshotSpaceMapModes() async throws {
+    let store = try await scannedStore()
+    await store.loadMap()
+    for mode in [MapMode.picture, .largeFiles] {
+        let d = UserDefaults(suiteName: "snap-\(UUID().uuidString)")!
+        d.set(mode.rawValue, forKey: "mapMode")
+        for dark in [false, true] {
+            try Snap.render("map-\(mode.rawValue)", SpaceMapView(modeStore: d).environment(store),
+                            size: CGSize(width: 900, height: 760), dark: dark)
+        }
     }
 }

@@ -9,19 +9,52 @@ struct SpaceMapView: View {
     @State private var trail: [MapNode] = []
     /// The folder shown in the side panel.
     @State private var inspected: MapNode?
+    /// List, Picture or Large files; remembered between launches.
+    @AppStorage private var mode: MapMode
+
+    init(modeStore: UserDefaults = .standard) {
+        _mode = AppStorage(wrappedValue: .list, "mapMode", store: modeStore)
+    }
 
     var body: some View {
         Group {
             if let map = store.diskMap {
                 VStack(spacing: 0) {
                     MapHeader(map: map)
+                    Picker("Show", selection: $mode) {
+                        ForEach(MapMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 360)
+                    .padding(.bottom, 10)
                     Divider()
-                    MapBrowser(map: map, trail: $trail, inspected: $inspected)
+                    switch mode {
+                    case .list:
+                        MapBrowser(map: map, trail: $trail, inspected: $inspected)
+                    case .picture:
+                        VStack(spacing: 0) {
+                            if !trail.isEmpty {
+                                Breadcrumb(trail: $trail).padding(.horizontal, 14)
+                            }
+                            TreemapView(nodes: trail.last?.children ?? map.places, trail: $trail, inspected: $inspected)
+                        }
+                        .animation(.snappy(duration: 0.2), value: trail)
+                    case .largeFiles:
+                        LargeFilesView(files: map.largeFiles)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
                 .inspector(isPresented: Binding(get: { inspected != nil }, set: { if !$0 { inspected = nil } })) {
                     if let node = inspected {
-                        FolderInsightView(node: node)
-                            .closablePanel { inspected = nil }
+                        Group {
+                            if node.opensInsight {
+                                FolderInsightView(node: node)
+                            } else {
+                                MapFactsView(node: node)
+                            }
+                        }
+                        .closablePanel { inspected = nil }
                             .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
                     }
                 }
@@ -344,7 +377,7 @@ private struct MapIcon: View {
     let node: MapNode
 
     var body: some View {
-        if node.kind == .bundle || node.name.hasSuffix("library") {
+        if node.kind == .bundle || node.kind == .file || node.name.hasSuffix("library") {
             Image(nsImage: NSWorkspace.shared.icon(forFile: node.path))
                 .resizable()
                 .frame(width: 26, height: 26)
@@ -354,7 +387,7 @@ private struct MapIcon: View {
             case .files: ("doc.on.doc.fill", .gray)
             case .other: ("ellipsis.circle.fill", .gray)
             case .unreadable: ("lock.fill", .gray)
-            case .folder, .bundle: ("folder.fill", .blue)
+            case .folder, .bundle, .file: ("folder.fill", .blue)
             }
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))

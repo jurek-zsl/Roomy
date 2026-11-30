@@ -476,11 +476,12 @@ fn run_map(a: MapArgs, home: &std::path::Path) -> ExitCode {
     if roots.is_empty() {
         roots = vec![home.to_path_buf(), apps];
     }
-    let mut nodes = map::build(&roots, &findings, &map::MapOptions::new(home));
+    let (mut nodes, mut large_files) = map::build(&roots, &findings, &map::MapOptions::new(home));
     let catalog = roomy::known::Catalog::standard(home);
     for n in &mut nodes {
         map::label(n, &catalog);
     }
+    map::label_large(&mut large_files, &catalog);
     let space = disk_space(home);
     let doc = map::MapDocument {
         total_bytes: space.map(|s| s.0),
@@ -490,6 +491,7 @@ fn run_map(a: MapArgs, home: &std::path::Path) -> ExitCode {
         cleanable_bytes: nodes.iter().map(|n| n.cleanable).sum(),
         elapsed_ms: start.elapsed().as_millis() as u64,
         roots: nodes,
+        large_files,
     };
     if a.json {
         println!("{}", serde_json::to_string(&doc).unwrap());

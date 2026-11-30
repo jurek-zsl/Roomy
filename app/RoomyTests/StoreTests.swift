@@ -441,3 +441,46 @@ func tempRules() -> UserRules {
     #expect(rules.contains(s.path))
     #expect(store.isAccepted(s.path))
 }
+
+@MainActor private func storeWithLargeFiles(_ files: [LargeFile]) async -> CleanerStore {
+    let engine = FakeEngine(scans: [.success(scanResult([a]))])
+    var map = diskMap()
+    map.largeFiles = files
+    engine.mapResult = .success(map)
+    let store = CleanerStore(engine: engine, defaults: freshDefaults())
+    await store.loadMap()
+    return store
+}
+
+@MainActor @Test func trashLargeFileRemovesRow() async throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: "lf-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    let url = home.appending(path: "big.mov")
+    try Data(repeating: 1, count: 10).write(to: url)
+    let file = LargeFile(path: url.path, bytes: 10, modified: .now, cleanable: 0)
+    let store = await storeWithLargeFiles([file])
+    var trashed: [URL] = []
+    let error = await store.trashLargeFile(file, home: home.path) { trashed.append($0); try FileManager.default.removeItem(at: $0) }
+    #expect(error == nil)
+    #expect(trashed == [url])
+    #expect(store.diskMap?.largeFiles.isEmpty == true)
+}
+
+@MainActor @Test func trashMissingLargeFileDropsRow() async {
+    let home = FileManager.default.temporaryDirectory.path
+    let file = LargeFile(path: home + "/gone-\(UUID().uuidString).bin", bytes: 10, modified: .now, cleanable: 0)
+    let store = await storeWithLargeFiles([file])
+    let error = await store.trashLargeFile(file, home: home) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    #expect(error != nil)
+    #expect(store.diskMap?.largeFiles.isEmpty == true, "a file that's already gone leaves the list")
+}
+
+@MainActor @Test func trashRefusesFilesOutsideHome() async {
+    let file = LargeFile(path: "/private/var/vm/sleepimage", bytes: 10, modified: .now, cleanable: 0)
+    let store = await storeWithLargeFiles([file])
+    var called = false
+    let error = await store.trashLargeFile(file, home: "/Users/me") { _ in called = true }
+    #expect(error != nil)
+    #expect(!called)
+    #expect(store.diskMap?.largeFiles == [file])
+}

@@ -476,5 +476,44 @@
     "regrows": "no"
    }
   }
+ ],
+ "large_files": [
+  {
+   "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/7a06.asset/AssetData/Restore/141-80522-035.dmg",
+   "bytes": 8320000000,
+   "modified": 1763000000,
+   "cleanable": 8320000000
+  },
+  {
+   "path": "/private/var/vm/sleepimage",
+   "bytes": 2150000000,
+   "modified": 1764400000,
+   "cleanable": 0,
+   "known": {
+    "name": "Swap and sleep image",
+    "owner": "macOS",
+    "what": "Memory macOS writes to disk.",
+    "kind": "system",
+    "regrows": "yes"
+   }
+  },
+  {
+   "path": "/Users/you/Documents/outputs/Game.ipa",
+   "bytes": 1170000000,
+   "modified": 1761900000,
+   "cleanable": 0
+  },
+  {
+   "path": "/Users/you/Documents/code/Launcher/build/Debug/liblauncher.a",
+   "bytes": 980000000,
+   "modified": 1764300000,
+   "cleanable": 980000000
+  },
+  {
+   "path": "/Users/you/Movies/Screen Recording.mov",
+   "bytes": 640000000,
+   "modified": 1760000000,
+   "cleanable": 0
+  }
  ]
 }

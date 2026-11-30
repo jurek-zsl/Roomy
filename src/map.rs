@@ -19,6 +19,8 @@ pub enum Kind {
     Bundle,
     /// Your own files (Documents, Photos, iCloud Drive): shown, never suggested.
     Personal,
+    /// One big file, shown on its own.
+    File,
     /// The files sitting directly in a folder, added up.
     Files,
     /// The smaller folders of a parent, added up.
@@ -50,6 +52,10 @@ pub struct MapOptions {
     pub min_bytes: u64,
     /// At most this many folders listed per parent.
     pub max_children: usize,
+    /// Files at least this big go on the list of largest files.
+    pub large_min_bytes: u64,
+    /// How many largest files to keep.
+    pub large_limit: usize,
     pub home: PathBuf,
 }
 
@@ -59,10 +65,30 @@ impl MapOptions {
             max_depth: 8,
             min_bytes: 50_000_000,
             max_children: 30,
+            large_min_bytes: 100_000_000,
+            large_limit: 200,
             home: home.to_path_buf(),
         }
     }
 }
+
+/// One of the biggest files on the mapped disk.
+#[derive(Debug, Clone, Serialize)]
+pub struct LargeFile {
+    pub path: PathBuf,
+    /// Space on disk, counted like the map counts it.
+    pub bytes: u64,
+    /// Last changed, in seconds since 1970.
+    pub modified: u64,
+    /// How much of it the scan can free (a finding at it or around it).
+    pub cleanable: u64,
+    /// What Roomy's list of known folders says its folder is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known: Option<crate::known::Known>,
+}
+
+/// (bytes, path, modified), smallest first so the heap drops it.
+type Big = std::cmp::Reverse<(u64, PathBuf, u64)>;
 
 #[derive(Debug, Serialize)]
 pub struct MapDocument {
@@ -74,6 +100,8 @@ pub struct MapDocument {
     pub cleanable_bytes: u64,
     pub elapsed_ms: u64,
     pub roots: Vec<Node>,
+    /// The biggest files, biggest first.
+    pub large_files: Vec<LargeFile>,
 }
 
 const BUNDLE_SUFFIX: &[&str] = &[
@@ -152,10 +180,17 @@ struct Walk<'a> {
     dev: u64,
     /// (dev, inode) of files with more than one name, counted once.
     links: Mutex<HashSet<(u64, u64)>>,
+    /// The largest files seen so far, at most `large_limit`.
+    large: Mutex<std::collections::BinaryHeap<Big>>,
 }
 
 /// Map one folder (a root).
 pub fn map_root(root: &Path, opts: &MapOptions) -> Option<Node> {
+    map_root_with_files(root, opts).map(|(n, _)| n)
+}
+
+/// Map one folder, and list its largest files (unsorted).
+fn map_root_with_files(root: &Path, opts: &MapOptions) -> Option<(Node, Vec<(u64, PathBuf, u64)>)> {
     let md = fs::metadata(root).ok()?;
     if !md.is_dir() {
         return None;
@@ -164,12 +199,48 @@ pub fn map_root(root: &Path, opts: &MapOptions) -> Option<Node> {
         opts,
         dev: md.dev(),
         links: Mutex::new(HashSet::new()),
+        large: Mutex::new(Default::default()),
     };
     let name = root.to_string_lossy().into_owned();
-    Some(w.node(root, name, 0))
+    let node = w.node(root, name, 0);
+    let large = w
+        .large
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    Some((node, large))
+}
+
+/// Apps and libraries: counted whole, never opened up or searched for files.
+fn sealed(kind: Kind, name: &str) -> bool {
+    kind == Kind::Bundle || (kind == Kind::Personal && name.ends_with("library"))
 }
 
 impl Walk<'_> {
+    /// Keep a file on the largest-files list if it's among the biggest.
+    fn offer(&self, path: PathBuf, bytes: u64, md: &fs::Metadata) {
+        if bytes < self.opts.large_min_bytes || self.opts.large_limit == 0 {
+            return;
+        }
+        // Already in the Trash: emptying it frees them, not trashing them again.
+        let shown_path = shown(&path);
+        if shown_path.starts_with(self.opts.home.join(".Trash"))
+            || shown_path.components().any(|c| c.as_os_str() == ".Trashes")
+        {
+            return;
+        }
+        let mut heap = self.large.lock().unwrap();
+        if heap.len() >= self.opts.large_limit && heap.peek().is_some_and(|m| m.0.0 >= bytes) {
+            return;
+        }
+        heap.push(std::cmp::Reverse((bytes, path, md.mtime().max(0) as u64)));
+        if heap.len() > self.opts.large_limit {
+            heap.pop();
+        }
+    }
+
     fn file_bytes(&self, md: &fs::Metadata) -> u64 {
         if md.nlink() > 1 && !self.links.lock().unwrap().insert((md.dev(), md.ino())) {
             return 0;
@@ -190,7 +261,10 @@ impl Walk<'_> {
                 children: vec![],
             };
         };
+        // Files below the cutoff, added up; big ones may get their own block.
+        let open = !sealed(kind, &name);
         let mut files = 0u64;
+        let mut big = Vec::new();
         let mut dirs = Vec::new();
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
@@ -199,10 +273,17 @@ impl Walk<'_> {
                     dirs.push(e.file_name().to_string_lossy().into_owned());
                 }
             } else {
-                files += self.file_bytes(&md);
+                let b = self.file_bytes(&md);
+                if open {
+                    self.offer(e.path(), b, &md);
+                }
+                if b >= self.opts.min_bytes {
+                    big.push((e.file_name().to_string_lossy().into_owned(), b));
+                } else {
+                    files += b;
+                }
             }
         }
-        let open = kind != Kind::Bundle && !(kind == Kind::Personal && name.ends_with("library"));
         let list = open && depth < self.opts.max_depth;
         let mut children: Vec<Node> = dirs
             .par_iter()
@@ -211,17 +292,28 @@ impl Walk<'_> {
                 if list {
                     self.node(&p, d.clone(), depth + 1)
                 } else {
-                    self.total(&p, d.clone())
+                    self.total(&p, d.clone(), open)
                 }
             })
             .collect();
-        let bytes = files + children.iter().map(|c| c.bytes).sum::<u64>();
+        let bytes = files
+            + big.iter().map(|(_, b)| b).sum::<u64>()
+            + children.iter().map(|c| c.bytes).sum::<u64>();
         if !list {
             children.clear();
         } else {
             let (locked, mut readable): (Vec<Node>, Vec<Node>) = children
                 .into_iter()
                 .partition(|c| c.kind == Kind::Unreadable);
+            readable.extend(big.into_iter().map(|(n, b)| Node {
+                path: path.join(&n),
+                name: n,
+                kind: Kind::File,
+                bytes: b,
+                cleanable: 0,
+                known: None,
+                children: vec![],
+            }));
             readable.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
             children = readable;
             let keep = children
@@ -268,23 +360,37 @@ impl Walk<'_> {
     }
 
     /// Just the size of a folder, no tree.
-    fn total(&self, path: &Path, name: String) -> Node {
-        let mut stack = vec![path.to_path_buf()];
+    /// `search`: look for largest files (not inside an app or library).
+    fn total(&self, path: &Path, name: String, search: bool) -> Node {
+        let leaf = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let leaf = leaf.unwrap_or_default();
+        let search = search && !sealed(kind_of(path, &leaf, &self.opts.home), &leaf);
+        let mut stack = vec![(path.to_path_buf(), search)];
         let mut bytes = 0;
         let mut readable = true;
-        while let Some(dir) = stack.pop() {
+        while let Some((dir, search)) = stack.pop() {
             let Ok(rd) = fs::read_dir(&dir) else {
                 readable &= dir != path;
                 continue;
             };
-            let subdirs: Vec<PathBuf> = rd
+            let subdirs: Vec<(PathBuf, bool)> = rd
                 .flatten()
                 .filter_map(|e| {
                     let md = e.metadata().ok()?;
                     if md.is_dir() {
-                        (md.dev() == self.dev).then(|| e.path())
+                        if md.dev() != self.dev {
+                            return None;
+                        }
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        let p = e.path();
+                        let s = search && !sealed(kind_of(&p, &n, &self.opts.home), &n);
+                        Some((p, s))
                     } else {
-                        bytes += self.file_bytes(&md);
+                        let b = self.file_bytes(&md);
+                        bytes += b;
+                        if search {
+                            self.offer(e.path(), b, &md);
+                        }
                         None
                     }
                 })
@@ -292,7 +398,7 @@ impl Walk<'_> {
             if subdirs.len() > 8 {
                 bytes += subdirs
                     .par_iter()
-                    .map(|d| self.total(d, String::new()).bytes)
+                    .map(|(d, s)| self.total(d, String::new(), *s).bytes)
                     .sum::<u64>();
             } else {
                 stack.extend(subdirs);
@@ -346,18 +452,59 @@ pub fn label(node: &mut Node, catalog: &crate::known::Catalog) {
     }
 }
 
-/// Map all roots and mark what the findings can free.
-pub fn build(roots: &[PathBuf], findings: &[Finding], opts: &MapOptions) -> Vec<Node> {
+/// Map all roots, mark what the findings can free, and list the largest files.
+pub fn build(
+    roots: &[PathBuf],
+    findings: &[Finding],
+    opts: &MapOptions,
+) -> (Vec<Node>, Vec<LargeFile>) {
     let refs: Vec<&Finding> = findings
         .iter()
         .filter(|f| f.section() != crate::Section::Blocked)
         .collect();
-    let mut nodes: Vec<Node> = roots.par_iter().filter_map(|r| map_root(r, opts)).collect();
-    for n in &mut nodes {
-        rebase(n);
-        annotate(n, &refs);
+    let walked: Vec<(Node, Vec<(u64, PathBuf, u64)>)> = roots
+        .par_iter()
+        .filter_map(|r| map_root_with_files(r, opts))
+        .collect();
+    let mut nodes = Vec::new();
+    let mut big = Vec::new();
+    for (mut n, files) in walked {
+        rebase(&mut n);
+        annotate(&mut n, &refs);
+        nodes.push(n);
+        big.extend(files);
     }
-    nodes
+    big.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    big.dedup_by(|a, b| a.1 == b.1);
+    big.truncate(opts.large_limit);
+    let large = big
+        .into_iter()
+        .map(|(bytes, path, modified)| {
+            let path = shown(&path);
+            let cleanable = refs
+                .iter()
+                .filter(|f| path.starts_with(&f.path))
+                .map(|f| f.bytes_freed)
+                .max()
+                .unwrap_or(0)
+                .min(bytes);
+            LargeFile {
+                path,
+                bytes,
+                modified,
+                cleanable,
+                known: None,
+            }
+        })
+        .collect();
+    (nodes, large)
+}
+
+/// Say which known folder each large file sits in, however deep.
+pub fn label_large(files: &mut [LargeFile], catalog: &crate::known::Catalog) {
+    for f in files {
+        f.known = f.path.parent().and_then(|p| catalog.lookup_within(p));
+    }
 }
 
 /// A short text view for the terminal.
@@ -406,6 +553,16 @@ pub fn render(doc: &MapDocument, home: &Path, depth: usize) -> String {
     }
     for r in &doc.roots {
         walk(r, 0, depth, home, &mut out);
+    }
+    if !doc.large_files.is_empty() {
+        out.push_str("\nLargest files\n");
+        for f in doc.large_files.iter().take(15) {
+            out.push_str(&format!(
+                "{:>9}  {}\n",
+                human_bytes(f.bytes),
+                tilde(&f.path, home)
+            ));
+        }
     }
     out
 }
@@ -515,8 +672,81 @@ mod tests {
             max_depth: 3,
             min_bytes: 50_000,
             max_children: 2,
+            large_min_bytes: u64::MAX,
+            large_limit: 0,
             home: home.to_path_buf(),
         }
+    }
+
+    fn large_opts(h: &Path) -> MapOptions {
+        MapOptions {
+            large_min_bytes: 100_000,
+            large_limit: 2,
+            ..opts(h)
+        }
+    }
+
+    #[test]
+    fn largest_files_are_listed_biggest_first() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path();
+        file(&h.join("a/one.bin"), 300_000);
+        file(&h.join("a/b/c/d/e/deep.bin"), 200_000); // below max_depth: found by total()
+        file(&h.join("small.bin"), 150_000);
+        file(&h.join("tiny.bin"), 1_000);
+        let (_, large) = build(&[h.to_path_buf()], &[], &large_opts(h));
+        let names: Vec<_> = large
+            .iter()
+            .map(|f| f.path.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["one.bin", "deep.bin"]);
+        assert!(large[0].modified > 0);
+    }
+
+    #[test]
+    fn largest_files_skip_the_trash() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path();
+        file(&h.join(".Trash/old.mov"), 300_000);
+        file(&h.join("Movies/new.mov"), 200_000);
+        let (_, large) = build(&[h.to_path_buf()], &[], &large_opts(h));
+        assert_eq!(large.len(), 1, "{large:?}");
+        assert!(large[0].path.ends_with("Movies/new.mov"));
+    }
+
+    #[test]
+    fn large_files_say_which_known_folder_they_are_in() {
+        let home = Path::new("/Users/me");
+        let list = "[[folder]]\npath = \"~/Library/Developer/Xcode/DerivedData\"\nname = \"Xcode builds\"\nowner = \"Xcode\"\nwhat = \"x.\"\nkind = \"buildOutput\"\nregrows = \"yes\"\n";
+        let cat = crate::known::Catalog::parse(&[list], home).unwrap();
+        let mut files = vec![LargeFile {
+            path: "/Users/me/Library/Developer/Xcode/DerivedData/App-x/Build/Products/big.a".into(),
+            bytes: 1,
+            modified: 0,
+            cleanable: 0,
+            known: None,
+        }];
+        label_large(&mut files, &cat);
+        assert_eq!(
+            files[0].known.as_ref().map(|k| k.name.as_str()),
+            Some("Xcode builds")
+        );
+    }
+
+    #[test]
+    fn largest_files_skip_bundles_and_hard_links() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path();
+        file(&h.join("Tool.app/Contents/big"), 300_000);
+        file(&h.join("x/orig.bin"), 200_000);
+        fs::hard_link(h.join("x/orig.bin"), h.join("x/link.bin")).unwrap();
+        let o = MapOptions {
+            large_limit: 10,
+            ..large_opts(h)
+        };
+        let (_, large) = build(&[h.to_path_buf()], &[], &o);
+        assert_eq!(large.len(), 1, "{large:?}");
+        assert!(!large[0].path.starts_with(h.join("Tool.app")));
     }
 
     fn find<'a>(n: &'a Node, name: &str) -> &'a Node {
@@ -558,13 +788,15 @@ mod tests {
         file(&h.join("code/mid/x"), 200_000);
         file(&h.join("code/tiny1/x"), 1_000);
         file(&h.join("code/tiny2/x"), 1_000);
-        file(&h.join("code/loose.bin"), 120_000);
+        file(&h.join("code/l1"), 20_000);
+        file(&h.join("code/l2"), 20_000);
+        file(&h.join("code/l3"), 20_000);
         file(&h.join("Tool.app/Contents/bin"), 300_000);
         file(&h.join("Documents/notes.txt"), 60_000);
         fs::hard_link(h.join("code/mid/x"), h.join("code/mid/x-link")).unwrap();
 
         let findings = vec![finding(&h.join("code/big/target"), 400_000)];
-        let root = &build(&[h.to_path_buf()], &findings, &opts(h))[0];
+        let root = &build(&[h.to_path_buf()], &findings, &opts(h)).0[0];
         let code = find(root, "code");
         let big = find(code, "big");
         assert!(big.bytes >= 500_000 && big.bytes < 600_000, "{}", big.bytes);
@@ -598,6 +830,32 @@ mod tests {
             kind_of(&h.join("x/Photos.photoslibrary"), "Photos.photoslibrary", h),
             Kind::Personal
         );
+    }
+
+    #[test]
+    fn big_files_are_their_own_blocks() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path();
+        file(&h.join("Movies/film.mov"), 300_000);
+        file(&h.join("Movies/a.txt"), 1_000);
+        let root = &build(&[h.to_path_buf()], &[], &opts(h)).0[0];
+        let movies = find(root, "Movies");
+        let film = find(movies, "film.mov");
+        assert_eq!(film.kind, Kind::File);
+        assert_eq!(film.path, h.join("Movies/film.mov"));
+        assert!(film.children.is_empty());
+        let sum: u64 = movies.children.iter().map(|c| c.bytes).sum();
+        assert_eq!(sum, movies.bytes, "children add up to the parent");
+    }
+
+    #[test]
+    fn file_leaf_counts_a_finding_at_its_path() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path();
+        file(&h.join("Downloads/big.part"), 200_000);
+        let f = finding(&h.join("Downloads/big.part"), 200_000);
+        let root = &build(&[h.to_path_buf()], &[f], &opts(h)).0[0];
+        assert_eq!(find(find(root, "Downloads"), "big.part").cleanable, 200_000);
     }
 
     #[test]
