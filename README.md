@@ -69,6 +69,19 @@ Where does the disk actually go? The Space Map adds up every folder on the disk:
 - **Worth a look:** big folders that no rule explains. Roomy never touches these, but they're where the remaining space hides;
 - the part macOS manages itself (system data, snapshots, swap), so the numbers add up.
 
+Switch between three views of the same map:
+
+- **List:** folders by size, with what each one is. Click to look inside.
+- **Picture:** the disk as blocks, like GrandPerspective or WizTree. Every big folder and every file of 50 MB or more is a block sized by its bytes, with its contents drawn inside. Hover for details, click a folder to zoom in; the green band is what Roomy can free.
+- **Large files:** the 200 biggest files anywhere on the disk (100 MB or more), wherever they hide. Sort, search, Show in Finder, or Move to Trash (files in your home folder only, and Roomy always asks first).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-picture-dark.png">
+    <img src="docs/images/map-picture.png" width="820" alt="The Space Map as a picture: Home, Applications and Homebrew as blocks, each with its biggest folders drawn inside">
+  </picture>
+</p>
+
 ### Folders Roomy knows
 
 <p align="center">
@@ -78,7 +91,7 @@ Where does the disk actually go? The Space Map adds up every folder on the disk:
   </picture>
 </p>
 
-Most big folders on a Mac are well known: uv's cache, Hugging Face models, Xcode's DerivedData, simulators, Docker's disk, Chrome's built-in AI model, Claude's virtual machine. Roomy ships a list of about 390 of them ([`rules/known.toml`](rules/known.toml)). The list covers macOS and Apple's tools, Homebrew, every common language's caches, containers and VMs, AI models and AI coding tools, editors, browsers, chat and office apps, games and media apps. General patterns catch any app's caches, logs and update downloads.
+Most big folders on a Mac are well known: uv's cache, Hugging Face models, Xcode's DerivedData, simulators, Docker's disk, Chrome's built-in AI model, Claude's virtual machine. Roomy ships a list of about 400 of them ([`rules/known.toml`](rules/known.toml)). The list covers macOS and Apple's tools, Homebrew, every common language's caches, containers and VMs, AI models and AI coding tools, editors, browsers, chat and office apps, games and media apps. General patterns catch any app's caches, logs and update downloads.
 
 - **Quick Scan** in the AI Scan tab checks the whole map against the list in seconds, with no AI and nothing sent anywhere. On the Mac above it explains 97% of the folders over 100 MB.
 - **What is this?** answers a known folder at once and says the best way to free it (`uv cache clean`, `hf cache delete`, Xcode's Components settings). You can still ask an AI for more.
@@ -172,12 +185,12 @@ Click **macOS & system data** at the bottom of the Space Map to see what it hold
 
 ## What it finds
 
-76 rules ship with Roomy, plus built-in **finders** for things a path pattern can't describe.
+92 rules ship with Roomy, plus built-in **finders** for things a path pattern can't describe.
 
 | Area | Examples |
 |---|---|
 | **Package managers** | npm, pnpm, Yarn, Bun, uv, pip, Cargo, Go, Gradle, CocoaPods, Deno, Homebrew, Playwright browsers |
-| **Build output** | `node_modules`, `target`, `.next`, `.venv`, `dist`, `build`, `.build`, `Pods`, `.godot`… in every project under your home folder |
+| **Build output** | `node_modules`, `target`, `.next`, `.venv`, `dist`, `build`, `.build`, `Pods`, `.godot`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.dart_tool`, `.angular`, `.zig-cache`… in every project under your home folder |
 | **App caches** | Every app's folder in `~/Library/Caches` (skipped while that app is open), web caches of Electron and Chromium apps (Slack, Notion, Discord, VS Code…), logs older than a week, sent crash reports |
 | **Video and photo** | Final Cut Pro and iMovie render files, DaVinci Resolve's render cache, Premiere and After Effects media cache; Final Cut proxies, old library backups and Lightroom previews under Review |
 | **Browsers** | Chrome, Brave, Edge, Arc, Vivaldi and Firefox page caches (never history, logins or tabs) |

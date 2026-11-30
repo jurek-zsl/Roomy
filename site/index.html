@@ -294,22 +294,24 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: 
         <div class="text">
           <span class="tag" style="--tint:#5e5ce6">Space Map</span>
           <h3>Your whole disk, folder by folder.</h3>
-          <p>About twenty seconds to map everything, not just your home folder. Click into any folder, and see in green how much Roomy can free inside it.</p>
+          <p>About twenty seconds to map everything, not just your home folder. See it as a list or as a picture, where every big folder and file is a block sized by its bytes. Click in, and see in green how much Roomy can free.</p>
           <ul>
+            <li>Picture view: the whole disk as blocks, like GrandPerspective</li>
+            <li>Large files: the 200 biggest files, wherever they hide</li>
             <li>Every big folder labelled with what it is</li>
             <li>Worth a look: big folders nothing explains yet</li>
             <li>System Data explained: Time Machine snapshots, swap, purgeable space</li>
           </ul>
         </div>
         <div class="window"><div class="chrome"><i></i><i></i><i></i><span>Space Map</span></div>
-          <picture><source media="(prefers-color-scheme: dark)" srcset="images/map-dark.png"><img src="images/map.png" alt="Space Map: top folders of the disk with sizes and how much can be freed" loading="lazy"></picture>
+          <picture><source media="(prefers-color-scheme: dark)" srcset="images/map-picture-dark.png"><img src="images/map-picture.png" alt="Space Map as a picture: Home, Applications and Homebrew as blocks with their biggest folders inside" loading="lazy"></picture>
         </div>
       </div>
 
       <div class="row">
         <div class="text">
           <span class="tag" style="--tint:var(--green)">Quick Scan</span>
-          <h3>390 kinds of folders, known by heart.</h3>
+          <h3>400 kinds of folders, known by heart.</h3>
           <p>Hugging Face models, Xcode's DerivedData, Docker's disk, Chrome's built-in AI model, Claude's virtual machine. Roomy recognizes them offline, in seconds, and tells you the right way to free each one.</p>
           <ul>
             <li>Nothing leaves your Mac</li>
