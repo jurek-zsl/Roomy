@@ -773,6 +773,7 @@ fn clean_options(a: &CleanArgs, home: &std::path::Path) -> CleanOptions {
         force_trash: a.trash,
         timeout: Duration::from_secs(a.timeout),
         tmp_root: rules::user_tmp_root(),
+        agent_tmp: rules::agent_tmp_root(&home),
         apps_dir: apps_dir(),
     }
 }

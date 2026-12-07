@@ -31,11 +31,22 @@ impl Candidate {
 
 /// Check every path rule's locations.
 pub fn path_candidates(rules: &[Rule], home: &Path) -> Vec<Candidate> {
-    path_candidates_in(rules, home, crate::rules::user_tmp_root().as_deref())
+    path_candidates_in(
+        rules,
+        home,
+        crate::rules::user_tmp_root().as_deref(),
+        crate::rules::agent_tmp_root(home).as_deref(),
+    )
 }
 
-/// Like `path_candidates`, with the `$USERTMP` folder given (None skips those rules).
-pub fn path_candidates_in(rules: &[Rule], home: &Path, user_tmp: Option<&Path>) -> Vec<Candidate> {
+/// Like `path_candidates`, with the `$USERTMP` and `$AGENTTMP` folders given
+/// (None skips the patterns that use them).
+pub fn path_candidates_in(
+    rules: &[Rule],
+    home: &Path,
+    user_tmp: Option<&Path>,
+    agent_tmp: Option<&Path>,
+) -> Vec<Candidate> {
     let home_pat = glob::Pattern::escape(&home.to_string_lossy());
     let mut out = Vec::new();
     for (i, r) in rules.iter().enumerate() {
@@ -43,16 +54,22 @@ pub fn path_candidates_in(rules: &[Rule], home: &Path, user_tmp: Option<&Path>) 
             patterns,
             keep_newest,
             older_than_days,
+            untouched_days,
+            ..
         } = &r.target
         else {
             continue;
         };
-        let cutoff =
-            older_than_days.map(|d| SystemTime::now() - std::time::Duration::from_secs(d * 86400));
+        let ago = |d: u64| SystemTime::now() - std::time::Duration::from_secs(d * 86400);
+        let cutoff = older_than_days.map(ago);
+        let quiet_since = untouched_days.map(ago);
         let mut found: Vec<(PathBuf, SystemTime)> = Vec::new();
         for pattern in patterns {
             let full = if let Some(rest) = pattern.strip_prefix("$USERTMP/") {
                 let Some(t) = user_tmp else { continue };
+                format!("{}/{rest}", glob::Pattern::escape(&t.to_string_lossy()))
+            } else if let Some(rest) = pattern.strip_prefix("$AGENTTMP/") {
+                let Some(t) = agent_tmp else { continue };
                 format!("{}/{rest}", glob::Pattern::escape(&t.to_string_lossy()))
             } else if let Some(rest) = pattern.strip_prefix("~/") {
                 format!("{home_pat}/{rest}")
@@ -73,6 +90,9 @@ pub fn path_candidates_in(rules: &[Rule], home: &Path, user_tmp: Option<&Path>) 
                 if cutoff.is_some_and(|c| modified > c) {
                     continue;
                 }
+                if quiet_since.is_some_and(|c| changed_since(&p, c)) {
+                    continue;
+                }
                 found.push((p, modified));
             }
         }
@@ -83,6 +103,26 @@ pub fn path_candidates_in(rules: &[Rule], home: &Path, user_tmp: Option<&Path>) 
         out.extend(found.into_iter().map(|(path, _)| Candidate::new(i, path)));
     }
     out
+}
+
+/// Whether the item or anything inside it changed after `cutoff`. A folder
+/// that can't be read counts as changed, so it is left alone.
+fn changed_since(path: &Path, cutoff: SystemTime) -> bool {
+    let Ok(md) = fs::symlink_metadata(path) else {
+        return true;
+    };
+    if md.modified().is_ok_and(|t| t > cutoff) {
+        return true;
+    }
+    if !md.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return true;
+    };
+    entries
+        .into_iter()
+        .any(|e| e.map_or(true, |e| changed_since(&e.path(), cutoff)))
 }
 
 /// Roomy's own logs (the record of what it cleaned), settings and cache.
@@ -382,10 +422,10 @@ match = { path = "$USERTMP/C/clang/ModuleCache" }
 "#,
         )
         .unwrap();
-        let c = path_candidates_in(&rules, home.path(), Some(tmp.path()));
+        let c = path_candidates_in(&rules, home.path(), Some(tmp.path()), None);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].path, tmp.path().join("C/clang/ModuleCache"));
-        assert!(path_candidates_in(&rules, home.path(), None).is_empty());
+        assert!(path_candidates_in(&rules, home.path(), None, None).is_empty());
     }
 
     #[test]
@@ -405,7 +445,7 @@ match = { path = "~/Library/Logs/*" }
 "#,
         )
         .unwrap();
-        let found: Vec<_> = path_candidates_in(&rules, home.path(), None)
+        let found: Vec<_> = path_candidates_in(&rules, home.path(), None, None)
             .into_iter()
             .map(|c| c.path)
             .collect();
@@ -438,11 +478,53 @@ match = { path = "~/Downloads/*.dmg", older_than_days = 14 }
 "#,
         )
         .unwrap();
-        let c = path_candidates_in(&rules, home.path(), None);
+        let c = path_candidates_in(&rules, home.path(), None, None);
         assert_eq!(
             c.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
             vec![dl.join("old.dmg")]
         );
+    }
+
+    fn age(p: &Path, days: u64) {
+        let then = SystemTime::now() - std::time::Duration::from_secs(days * 86400);
+        fs::File::open(p).unwrap().set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn untouched_days_looks_inside_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for s in ["quiet", "busy"] {
+            let d = root.join("p").join(s).join("scratchpad");
+            mk(&d);
+            touch(&d.join("shot.png"));
+            for p in [
+                d.join("shot.png"),
+                d.clone(),
+                d.parent().unwrap().to_path_buf(),
+            ] {
+                age(&p, 10);
+            }
+        }
+        // Only a file deep inside changed: the folder's own date stays old.
+        age(&root.join("p/busy/scratchpad/shot.png"), 0);
+        let rules = parse_rules(
+            r#"
+[[rule]]
+id = "t"
+category = "c"
+risk = "review"
+explain = "e"
+match = { path = "$AGENTTMP/*/*", untouched_days = 3 }
+"#,
+        )
+        .unwrap();
+        let c = path_candidates_in(&rules, root, None, Some(root));
+        assert_eq!(
+            c.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
+            vec![root.join("p/quiet")]
+        );
+        assert!(path_candidates_in(&rules, root, None, None).is_empty());
     }
 
     #[test]
@@ -485,7 +567,7 @@ match = { path = "~/a [[]b[]] [*]c[?]" }
 "#,
         )
         .unwrap();
-        let c = path_candidates_in(&rules, home.path(), None);
+        let c = path_candidates_in(&rules, home.path(), None, None);
         assert_eq!(
             c.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
             vec![home.path().join("a [b] *c?")]

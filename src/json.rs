@@ -122,6 +122,8 @@ mod tests {
                 patterns: vec![],
                 keep_newest: None,
                 older_than_days: None,
+                untouched_days: None,
+                min_mb: None,
             },
             checks: vec![],
             command_only: false,

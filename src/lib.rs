@@ -241,12 +241,24 @@ pub fn run(opts: &ScanOptions) -> Vec<Finding> {
                 label: found.and_then(|f| f.label.clone()),
             }
         })
-        .filter(|f| f.bytes_on_disk > 0)
+        .filter(|f| f.bytes_on_disk > 0 && f.bytes_on_disk >= smallest(&opts.rules, &f.rule))
         .collect();
     subtract_nested(&mut findings, &opts.rules);
     fold_parts(&mut findings, &opts.rules);
     findings.sort_by(|a, b| b.bytes_freed.cmp(&a.bytes_freed).then(a.path.cmp(&b.path)));
     findings
+}
+
+/// A path rule's `min_mb`: finds smaller than this aren't worth listing.
+fn smallest(rules: &[Rule], id: &str) -> u64 {
+    rules
+        .iter()
+        .find(|r| r.id == id)
+        .and_then(|r| match r.target {
+            rules::Target::Paths { min_mb, .. } => min_mb,
+            _ => None,
+        })
+        .map_or(0, |m| m * MB)
 }
 
 /// A whole stale project also holds its build folders, which are listed on
@@ -557,6 +569,41 @@ match = { finder = "app-caches", min_mb = 1 }
         fold_parts(&mut v, &[]);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].bytes_freed, 3_000);
+    }
+
+    #[test]
+    fn path_rules_leave_out_tiny_finds() {
+        let home = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("big", 2 * MB), ("tiny", 10)] {
+            let d = home.path().join("shots").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.png"), vec![1u8; bytes as usize]).unwrap();
+        }
+        let rules = rules::parse_rules(
+            r#"
+[[rule]]
+id = "shots"
+category = "c"
+risk = "review"
+explain = "e"
+match = { path = "~/shots/*", min_mb = 1 }
+"#,
+        )
+        .unwrap();
+        let found = run(&ScanOptions {
+            home: home.path().into(),
+            rules,
+            walk: scan::WalkOptions {
+                roots: vec![],
+                skip: vec![],
+                skip_hidden_top: false,
+            },
+            apps_dir: home.path().join("Applications"),
+        });
+        assert_eq!(
+            found.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            [home.path().join("shots/big")]
+        );
     }
 
     #[test]

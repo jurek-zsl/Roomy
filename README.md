@@ -185,7 +185,7 @@ Click **macOS & system data** at the bottom of the Space Map to see what it hold
 
 ## What it finds
 
-92 rules ship with Roomy, plus built-in **finders** for things a path pattern can't describe.
+96 rules ship with Roomy, plus built-in **finders** for things a path pattern can't describe.
 
 | Area | Examples |
 |---|---|
@@ -200,6 +200,7 @@ Click **macOS & system data** at the bottom of the Space Map to see what it hold
 | **Unused apps** | Apps not opened in 4 months, using the last-opened date macOS keeps |
 | **Unused tools** | Global npm, uv and pipx tools whose commands haven't run in 2 months, going by when their files were last read. Removed with `npm uninstall -g`, `uv tool uninstall` or `pipx uninstall` |
 | **Big forgotten files** | Files over 500 MB in Downloads, and disk images, installers, app packages and archives in Desktop and Documents, not opened in 6 months. Always under Review, never ticked for you, and they go to the Trash. Your documents, photos and videos are never listed |
+| **AI agent leftovers** | Test builds and screenshots in Claude Code's temp folders (untouched for 3 days), screenshots saved by Claude Code and Antigravity (a week old), Playwright test leftovers. Always under Review; your conversations and projects stay |
 | **Leftovers** | Updater downloads, unfinished downloads, old installers in Downloads, old tool versions, temp-folder leftovers |
 
 <p align="center">

@@ -70,6 +70,10 @@ pub enum Target {
         patterns: Vec<String>,
         keep_newest: Option<usize>,
         older_than_days: Option<u64>,
+        /// Only when nothing inside changed for this many days.
+        untouched_days: Option<u64>,
+        /// Smaller finds are left out.
+        min_mb: Option<u64>,
     },
     /// A folder name found while walking, with a marker file next to it.
     Project {
@@ -187,6 +191,7 @@ struct RawMatch {
     sibling: Vec<String>,
     keep_newest: Option<usize>,
     older_than_days: Option<u64>,
+    untouched_days: Option<u64>,
     finder: Option<String>,
     idle_days: Option<u64>,
     min_mb: Option<u64>,
@@ -205,11 +210,12 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                 return Err(format!("duplicate rule id `{id}`"));
             }
             let m = r.matcher;
-            let finder_opts = m.idle_days.is_some() || m.min_mb.is_some();
+            let finder_opts = m.idle_days.is_some() || (m.min_mb.is_some() && m.path.is_none());
             let target = match (m.path, m.dir_name, m.finder) {
                 (None, None, Some(f)) => {
                     if m.keep_newest.is_some()
                         || m.older_than_days.is_some()
+                        || m.untouched_days.is_some()
                         || !m.sibling.is_empty()
                     {
                         return Err(format!(
@@ -226,7 +232,7 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                 }
                 _ if finder_opts => {
                     return Err(format!(
-                        "rule `{id}`: `idle_days` and `min_mb` only work with `finder`"
+                        "rule `{id}`: `idle_days` only works with `finder`, `min_mb` with `finder` or `path`"
                     ));
                 }
                 (Some(p), None, None) => {
@@ -244,12 +250,17 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                         patterns,
                         keep_newest: m.keep_newest,
                         older_than_days: m.older_than_days,
+                        untouched_days: m.untouched_days,
+                        min_mb: m.min_mb,
                     }
                 }
                 (None, Some(dir_name), None) => {
-                    if m.keep_newest.is_some() || m.older_than_days.is_some() {
+                    if m.keep_newest.is_some()
+                        || m.older_than_days.is_some()
+                        || m.untouched_days.is_some()
+                    {
                         return Err(format!(
-                            "rule `{id}`: `keep_newest` and `older_than_days` only work with `path`"
+                            "rule `{id}`: `keep_newest`, `older_than_days` and `untouched_days` only work with `path`"
                         ));
                     }
                     Target::Project {
@@ -285,6 +296,23 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             })
         })
         .collect()
+}
+
+/// Where Claude Code keeps each session's temp files (builds, screenshots).
+/// Rules reach it as `$AGENTTMP/...`. Only for your real home folder, so a
+/// scan of some other one never sees your sessions.
+pub fn agent_tmp_root(home: &Path) -> Option<PathBuf> {
+    // SAFETY: getuid never fails; getpwuid's result is read at once.
+    let (uid, real) = unsafe {
+        let uid = libc::getuid();
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir);
+        (uid, PathBuf::from(dir.to_string_lossy().into_owned()))
+    };
+    (home == real).then(|| PathBuf::from(format!("/private/tmp/claude-{uid}")))
 }
 
 /// Replace a leading `~` with the home folder.
@@ -419,7 +447,9 @@ verify = ["project-idle:7"]
             Target::Paths {
                 patterns: vec!["~/Downloads/*.dmg".into()],
                 keep_newest: None,
-                older_than_days: Some(14)
+                older_than_days: Some(14),
+                untouched_days: None,
+                min_mb: None,
             }
         );
         assert_eq!(r.checks, vec![Check::ProjectIdle(7)]);
@@ -494,7 +524,9 @@ match = { path = ["~/a", "~/b"] }
             Target::Paths {
                 patterns: vec!["~/a".into(), "~/b".into()],
                 keep_newest: None,
-                older_than_days: None
+                older_than_days: None,
+                untouched_days: None,
+                min_mb: None,
             }
         );
     }

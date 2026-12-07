@@ -2,11 +2,15 @@
 #
 # Each rule finds one kind of junk.
 #   match.path      a fixed location or a list of them (~ and * allowed,
-#                   $USERTMP/ is your per-user temp folder)
+#                   $USERTMP/ is your per-user temp folder,
+#                   $AGENTTMP/ is Claude Code's session temp folder)
 #   match.dir_name  a folder name found while walking your folders, with
 #   match.sibling   a marker file next to it (any one of them)
 #   match.keep_newest  for version folders: keep the N newest, report the rest
 #   match.older_than_days  only files and folders not changed for N days
+#   match.untouched_days   like older_than_days, but nothing inside a folder
+#                   may have changed either
+#   match.min_mb    with path: leave out finds smaller than this
 #   match.finder    built-in code for what a pattern can't find:
 #                   unused-apps, stale-projects, git-garbage,
 #                   simulator-runtimes, simulator-devices
@@ -595,6 +599,47 @@ category = "leftover"
 risk = "safe"
 explain = "A download that never finished."
 match = { path = ["~/Downloads/*.download", "~/Downloads/*.crdownload", "~/Downloads/*.part"] }
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "agent-temp"
+name = "AI agent temp files"
+category = "leftover"
+risk = "review"
+explain = "What one Claude Code session left in its temp folder: test builds, screenshots, logs and other working files. Offered once nothing in it has changed for 3 days. Your project and the conversation are not touched."
+match = { path = "$AGENTTMP/*/*", untouched_days = 3, min_mb = 1 }
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "playwright-temp"
+name = "Browser test leftovers"
+category = "leftover"
+risk = "review"
+explain = "Temporary browser profiles and recordings left by Playwright test runs, often started by AI agents. Every run makes new ones."
+match = { path = ["$USERTMP/T/playwright-artifacts-*", "$USERTMP/T/playwright_*dev_profile-*"], untouched_days = 3, min_mb = 1 }
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "claude-code-screenshots"
+name = "Claude Code saved screenshots"
+category = "leftover"
+risk = "review"
+explain = "Screenshots and other tool output one Claude Code session saved while working. The conversation stays, but reopening it may no longer show them in full."
+match = { path = "~/.claude/projects/*/*/tool-results", untouched_days = 7, min_mb = 1 }
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "antigravity-screenshots"
+name = "Antigravity test screenshots"
+category = "leftover"
+risk = "review"
+explain = "Screenshots and browser recordings Antigravity took while testing. Pictures you uploaded or asked it to make are not included."
+match = { path = [
+  "~/.gemini/antigravity/brain/*/.system_generated/logs/media",
+  "~/.gemini/antigravity/brain/*/.system_generated/click_feedback",
+  "~/.gemini/antigravity/brain/*/.tempmediaStorage",
+  "~/.gemini/antigravity/browser_recordings/*",
+], untouched_days = 7, min_mb = 1 }
 clean = "rm -rf {path}"
 
 [[rule]]

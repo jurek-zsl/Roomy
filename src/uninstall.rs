@@ -477,7 +477,7 @@ pub fn remove(
                 let apps_dir = if parent == Path::new("/Applications") || parent == home.join("Applications") { parent } else { Path::new("/Applications") };
                 crate::clean::guard_app(path, apps_dir)
             } else {
-                crate::clean::guard(path, home, None)
+                crate::clean::guard(path, home, None, None)
             };
             if let Err(e) = check {
                 return fail(&e);

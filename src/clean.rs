@@ -67,6 +67,8 @@ pub struct CleanOptions {
     pub timeout: Duration,
     /// The per-user temp area, the only place outside home it may clean.
     pub tmp_root: Option<PathBuf>,
+    /// Claude Code's session temp files, which it may also clean.
+    pub agent_tmp: Option<PathBuf>,
     /// Where apps are installed. Unused apps may be moved from here to the Trash.
     pub apps_dir: PathBuf,
 }
@@ -141,7 +143,12 @@ pub fn guard_app(path: &Path, apps_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn guard(path: &Path, home: &Path, tmp_root: Option<&Path>) -> Result<(), String> {
+pub fn guard(
+    path: &Path,
+    home: &Path,
+    tmp_root: Option<&Path>,
+    agent_tmp: Option<&Path>,
+) -> Result<(), String> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("isn't a plain full path".into());
     }
@@ -156,6 +163,14 @@ pub fn guard(path: &Path, home: &Path, tmp_root: Option<&Path>) -> Result<(), St
     } else if let Some((t, rest)) = tmp_root.and_then(|t| path.strip_prefix(t).ok().map(|r| (t, r)))
     {
         if rest.as_os_str().is_empty() || ["T", "C", "0"].iter().any(|p| rest == Path::new(p)) {
+            return Err("is one of the main temp folders".into());
+        }
+        t
+    } else if let Some((t, rest)) =
+        agent_tmp.and_then(|t| path.strip_prefix(t).ok().map(|r| (t, r)))
+    {
+        // One session or more deeper, never a whole project's sessions.
+        if rest.components().count() < 2 {
             return Err("is one of the main temp folders".into());
         }
         t
@@ -374,7 +389,12 @@ pub fn clean_one(f: &Finding, rule: &Rule, env: &Env, opts: &CleanOptions) -> Ou
     } else if is_app {
         guard_app(&f.path, &opts.apps_dir)
     } else {
-        guard(&f.path, &opts.home, opts.tmp_root.as_deref())
+        guard(
+            &f.path,
+            &opts.home,
+            opts.tmp_root.as_deref(),
+            opts.agent_tmp.as_deref(),
+        )
     };
     if let Err(e) = checked {
         return Outcome::Skipped {
@@ -665,6 +685,8 @@ mod tests {
                 patterns: vec![],
                 keep_newest: None,
                 older_than_days: None,
+                untouched_days: None,
+                min_mb: None,
             },
             checks,
             command_only: false,
@@ -679,6 +701,7 @@ mod tests {
             force_trash: false,
             timeout: Duration::from_secs(10),
             tmp_root: None,
+            agent_tmp: None,
             apps_dir: PathBuf::from("/nonexistent-apps"),
         }
     }
@@ -859,23 +882,29 @@ mod tests {
         symlink(other.path(), h.join("linked")).unwrap();
         symlink(h.join("code/app/target"), h.join("code/app/target-link")).unwrap();
 
-        assert!(guard(&h.join("code/app/target"), h, None).is_ok());
-        assert!(guard(h, h, None).is_err(), "home itself");
-        assert!(guard(&h.join("Documents"), h, None).is_err(), "main folder");
-        assert!(guard(other.path(), h, None).is_err(), "outside home");
+        assert!(guard(&h.join("code/app/target"), h, None, None).is_ok());
+        assert!(guard(h, h, None, None).is_err(), "home itself");
         assert!(
-            guard(&h.join("code/app/target-link"), h, None).is_err(),
+            guard(&h.join("Documents"), h, None, None).is_err(),
+            "main folder"
+        );
+        assert!(guard(other.path(), h, None, None).is_err(), "outside home");
+        assert!(
+            guard(&h.join("code/app/target-link"), h, None, None).is_err(),
             "the path is a link"
         );
         assert!(
-            guard(&h.join("linked/target"), h, None).is_err(),
+            guard(&h.join("linked/target"), h, None, None).is_err(),
             "a link on the way"
         );
         assert!(
-            guard(&h.join("code/app/../app/target"), h, None).is_err(),
+            guard(&h.join("code/app/../app/target"), h, None, None).is_err(),
             ".."
         );
-        assert!(guard(&h.join("code/gone"), h, None).is_err(), "missing");
+        assert!(
+            guard(&h.join("code/gone"), h, None, None).is_err(),
+            "missing"
+        );
     }
 
     #[test]
@@ -885,21 +914,21 @@ mod tests {
         let t = tmp.path();
         folder_with_file(&t.join("C/clang/ModuleCache"));
         folder_with_file(&t.join("T"));
-        assert!(guard(&t.join("C/clang/ModuleCache"), home.path(), Some(t)).is_ok());
+        assert!(guard(&t.join("C/clang/ModuleCache"), home.path(), Some(t), None).is_ok());
         assert!(
-            guard(&t.join("C/clang/ModuleCache"), home.path(), None).is_err(),
+            guard(&t.join("C/clang/ModuleCache"), home.path(), None, None).is_err(),
             "no temp root given"
         );
         assert!(
-            guard(t, home.path(), Some(t)).is_err(),
+            guard(t, home.path(), Some(t), None).is_err(),
             "the temp root itself"
         );
         assert!(
-            guard(&t.join("T"), home.path(), Some(t)).is_err(),
+            guard(&t.join("T"), home.path(), Some(t), None).is_err(),
             "a main temp folder"
         );
         assert!(
-            guard(&t.join("C"), home.path(), Some(t)).is_err(),
+            guard(&t.join("C"), home.path(), Some(t), None).is_err(),
             "a main temp folder"
         );
     }
@@ -1149,5 +1178,17 @@ mod tests {
         assert_eq!(text.lines().count(), 2);
         let v: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(v["outcome"]["result"], "skipped");
+    }
+
+    #[test]
+    fn guard_allows_only_session_folders_in_the_agent_temp() {
+        let home = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        fs::create_dir_all(t.join("project/session")).unwrap();
+        let ok = |p: &Path| guard(p, home.path(), None, Some(t)).is_ok();
+        assert!(ok(&t.join("project/session")));
+        assert!(!ok(t), "the temp folder itself");
+        assert!(!ok(&t.join("project")), "all of a project's sessions");
     }
 }
