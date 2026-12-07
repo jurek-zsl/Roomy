@@ -1,6 +1,6 @@
 [package]
 name = "roomy"
-version = "0.9.0"
+version = "0.9.1"
 license = "MIT"
 description = "Find space you can free on your Mac, and clean it safely."
 edition = "2024"
