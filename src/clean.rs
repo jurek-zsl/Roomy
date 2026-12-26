@@ -102,7 +102,7 @@ fn is_plain_remove(t: &str) -> bool {
 
 /// Main folders the cleaner never removes, relative to home, even if a rule
 /// matched one by mistake.
-const PROTECTED: &[&str] = &[
+pub const PROTECTED: &[&str] = &[
     "Applications",
     "Desktop",
     "Documents",

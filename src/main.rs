@@ -598,7 +598,7 @@ fn load_rules(extra: Option<&PathBuf>) -> Result<Vec<rules::Rule>, String> {
         rules::parse_rules(rules::DEFAULT_RULES).map_err(|e| format!("built-in rules: {e}"))?;
     if let Some(p) = extra {
         let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let more = rules::parse_rules(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        let more = rules::parse_user_rules(&text).map_err(|e| format!("{}: {e}", p.display()))?;
         for r in more {
             if all.iter().any(|a| a.id == r.id) {
                 return Err(format!(
@@ -744,7 +744,11 @@ fn prepare_clean(a: &CleanArgs, home: &std::path::Path) -> Result<Prepared, Stri
     let rules = load_rules(a.rules.as_ref())?;
     let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
     // Only rule ids given: scan just those rules, it's faster.
-    let only_ids = !a.safe && !a.auto && a.targets.iter().all(|t| ids.contains(&t.as_str()));
+    // Known folders step aside for what other rules find, so those run too.
+    let only_ids = !a.safe
+        && !a.auto
+        && a.targets.iter().all(|t| ids.contains(&t.as_str()))
+        && !a.targets.iter().any(|t| t == "known-folder");
     let scan_rules: Vec<rules::Rule> = rules
         .iter()
         .filter(|r| (!only_ids || a.targets.contains(&r.id)) && (!a.auto || r.auto))

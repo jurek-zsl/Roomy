@@ -13,19 +13,87 @@ struct AIScanReply: Decodable, Sendable {
 }
 
 /// One folder the AI suggested, after Roomy looked at it and decided.
-struct AISuggestion: Identifiable, Equatable, Sendable {
+struct AISuggestion: Identifiable, Equatable, Codable, Sendable {
+    enum Group: Sendable { case suggested, unsure, kept }
+
     var id: String { path }
     let path: String
     let name: String
     let bytes: Int64
     let advice: FolderAdvice
+    /// You may tick it: no limit of Roomy's stands in the way.
+    let choosable: Bool
+    /// The app or tool that has it open; quitting it may free the folder.
+    var holder: String? = nil
+
+    var group: Group {
+        if !choosable { return .kept }
+        return advice.verdict == .review ? .suggested : .unsure
+    }
+
+    /// Kinds that are yours to decide when Roomy can't tell if they come back.
+    private static let undecided: Set<FolderKind> = [.cache, .aiModels, .buildOutput, .toolchain, .unknown]
+
+    /// Roomy's decision about a folder the AI named, from what's really in it.
+    static func judge(path: String, name: String, bytes: Int64, what: String, kind: FolderKind, regrows: Regrows,
+                      clues: FolderClues?, home: String) -> AISuggestion {
+        guard let clues else {
+            let advice = FolderAdvice(summary: what, kind: kind, regrows: regrows, verdict: .keep,
+                                      why: "Roomy couldn't look inside it, so it stays.")
+            return AISuggestion(path: path, name: name, bytes: bytes, advice: advice, choosable: false)
+        }
+        // A folder Roomy knows by name keeps Roomy's own label.
+        var advice = clues.known?.isGeneral == false
+            ? AdvisorPrompt.known(clues, home: home)!
+            : AdvisorPrompt.advice(summary: what, kind: kind, regrows: regrows, clues: clues, home: home)
+        let holder = clues.known?.running == true ? clues.known?.owner : clues.owner.flatMap { $0.running ? $0.name : nil }
+        let outside = path.hasPrefix(home + "/") ? nil : "It's outside your home folder, and Roomy only cleans inside it."
+        let limit = outside ?? advice.override ?? AdvisorPrompt.limit(advice.kind, clues, home: home)
+            ?? holder.map { "\($0) is running; quit it first." }
+        if let limit {
+            advice.verdict = .keep
+            advice.override = limit
+        }
+        // Tools Roomy knows are removed with the tool itself.
+        let yours = undecided.contains(advice.kind) && !(advice.fromRoomy && advice.kind == .toolchain)
+        return AISuggestion(path: path, name: name, bytes: bytes, advice: advice,
+                            choosable: limit == nil && (advice.verdict == .review || yours),
+                            holder: outside == nil ? holder : nil)
+    }
+
+    /// As an item to confirm and clean. Review items go to the Trash.
+    var finding: Finding {
+        Finding(rule: UserRules.id(for: path), name: name, category: "ai", risk: .review, status: .ready, section: .review,
+                reason: nil, path: path, bytesOnDisk: bytes, bytesFreed: bytes, files: 0, clean: nil,
+                explain: advice.summary, method: .trash)
+    }
 }
 
-struct AIScanResult: Equatable, Sendable {
+struct AIScanResult: Equatable, Codable, Sendable {
     let overview: String
-    let suggestions: [AISuggestion]
+    var suggestions: [AISuggestion]
     let advisor: String
     let date: Date
+
+    func items(_ group: AISuggestion.Group) -> [AISuggestion] { suggestions.filter { $0.group == group } }
+
+    /// The last result, kept between launches, without folders that are gone.
+    static func load(_ file: URL, exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> AIScanResult? {
+        guard let data = try? Data(contentsOf: file),
+              var saved = try? JSONDecoder().decode(AIScanResult.self, from: data) else { return nil }
+        saved.suggestions.removeAll { !exists($0.path) }
+        return saved
+    }
+
+    func save(_ file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: file, options: .atomic)
+    }
+}
+
+/// Where an AI scan is.
+enum AIScanStep: Int, CaseIterable, Sendable {
+    case mapping, reading, checking
 }
 
 /// The AI sees the whole disk map in one request, so a person doesn't have
@@ -102,6 +170,14 @@ enum AIScanPrompt {
         return lines.joined(separator: "\n")
     }
 
+    /// Your Mac's main folders. The engine never removes one of these whole
+    /// (its `PROTECTED` list), so they're never suggested; what's inside may be.
+    static let mainFolders = [
+        "Applications", "Desktop", "Documents", "Downloads", "Library", "Library/Application Support", "Library/Caches",
+        "Library/Containers", "Library/Group Containers", "Library/Logs", "Library/Mobile Documents", "Movies", "Music",
+        "Pictures", "Public", ".Trash", ".cache", ".config", ".gnupg", ".local", ".local/bin", ".local/share", ".ssh",
+    ]
+
     /// Keep only real folders from the map, once each, not nested in another
     /// suggestion, never your home or a top folder. Biggest first.
     static func validate(_ reply: AIScanReply, map: DiskMap, home: String,
@@ -113,6 +189,7 @@ enum AIScanPrompt {
         }
         map.roots.forEach(index)
         let tooBroad: Set<String> = Set(["/", home, "/Users", "/Applications", "/Library", "/System", "/private", "/opt", "/usr"])
+            .union(mainFolders.map { home + "/" + $0 })
         var picked: [(node: MapNode, item: AIScanReply.Item)] = []
         for item in reply.suggestions {
             let path = item.path.hasPrefix("~/") ? home + item.path.dropFirst(1) : item.path
@@ -138,18 +215,32 @@ enum AIScanPrompt {
         func yours(_ path: String) -> Bool {
             AdvisorPrompt.yourFolders.contains { path == home + "/" + $0 || path.hasPrefix(home + "/" + $0 + "/") }
         }
+        let main = Set(mainFolders.map { home + "/" + $0 })
         func collect(_ n: MapNode) -> [MapNode] {
             guard n.kind != .personal, n.bytes >= min, !yours(n.path) else { return [] }
             let deeper = n.children.flatMap(collect)
             // A folder that holds several tools' caches (~/.cache) gives way to
             // what's inside it; one tool's own folder (uv's cache) stays whole.
-            if worth(n), let owner = n.known?.owner {
+            if worth(n), !main.contains(n.path), let owner = n.known?.owner {
                 return deeper.allSatisfy { $0.known?.owner == owner } ? [n] : deeper
             }
             return deeper
         }
         let picked = map.roots.flatMap(collect).filter { $0.cleanable * 2 < $0.bytes }
         return Array(picked.sorted { $0.bytes > $1.bytes }.prefix(limit))
+    }
+
+    /// Does Clean already list this folder, or most of what's in it?
+    static func isListed(_ path: String, bytes: Int64, in findings: [Finding]) -> Bool {
+        let real = { (p: String) in p.hasPrefix("/var/") ? "/private" + p : p }
+        let path = real(path)
+        var inside: Int64 = 0
+        for f in findings {
+            let p = real(f.path)
+            if p == path || path.hasPrefix(p + "/") { return true }
+            if p.hasPrefix(path + "/") { inside += f.bytesFreed }
+        }
+        return inside * 2 >= bytes && inside > 0
     }
 
     /// Names of the apps in /Applications and ~/Applications.

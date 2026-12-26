@@ -13,7 +13,8 @@
 #   match.min_mb    with path: leave out finds smaller than this
 #   match.finder    built-in code for what a pattern can't find:
 #                   unused-apps, stale-projects, git-garbage,
-#                   simulator-runtimes, simulator-devices
+#                   simulator-runtimes, simulator-devices, known-folders,
+#                   python-envs, rust-docs
 #                   (with idle_days = N and min_mb = N)
 #
 # risk:   safe | quit-app | review
@@ -23,6 +24,7 @@
 #   lock-free:PATH     no other process may hold a lock on PATH (else: blocked)
 #   npx-idle           no running process uses a package from this npx folder
 #   app-not-running    the app owning this Application Support folder is closed
+#   owner-not-running  whatever app or tool the folder belongs to is closed
 #   project-idle:N     the project wasn't worked on in N days (else: review,
 #                      because it would just be rebuilt)
 # clean:  the command to run. {path}, {parent} and a finder's {id} are filled in.
@@ -1064,3 +1066,36 @@ explain = "Copies of web pages and images Firefox keeps to load sites faster. Fi
 match = { path = "~/Library/Caches/Firefox/Profiles/*/cache2" }
 verify = ["not-running:firefox"]
 clean = "rm -rf {path}"
+
+# ---------------------------------------------------------------------------
+# Known folders and developer tools
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "known-folder"
+name = "Known cache"
+category = "known"
+risk = "review"
+explain = "On Roomy's list of known folders: a cache, downloaded models or installers that come back by themselves when they're needed. No other rule covers it, so it's your call."
+match = { finder = "known-folders", min_mb = 50 }
+verify = ["owner-not-running"]
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "python-env"
+name = "Python environment"
+category = "developer"
+risk = "review"
+explain = "Python packages installed into an environment in your home folder. To use it again you make it again and install its packages, so check that you know which ones you need."
+match = { finder = "python-envs", idle_days = 14, min_mb = 100 }
+clean = "rm -rf {path}"
+
+[[rule]]
+id = "rust-docs"
+name = "Offline Rust docs"
+category = "developer"
+risk = "review"
+explain = "The Rust manual for reading without internet (rustup doc). The same pages are at doc.rust-lang.org. rustup removes it and stops downloading it with every update; rustup component add rust-docs brings it back."
+match = { finder = "rust-docs" }
+clean = "rustup component remove rust-docs --toolchain {id}"
+command_only = true

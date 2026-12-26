@@ -134,8 +134,11 @@ struct FindingRow: View {
                         .lineLimit(1)
                 }
             }
+            .opacity(finding.section == .blocked ? 0.7 : 1)
             Spacer(minLength: 8)
-            if let badge = store.method(for: finding).badge {
+            if let app = finding.holder, AppIcons.running(app) != nil {
+                QuitButton(app: app) { await store.scan() }
+            } else if let badge = store.method(for: finding).badge {
                 Text(badge)
                     .font(.caption)
                     .padding(.horizontal, 7)
@@ -150,7 +153,6 @@ struct FindingRow: View {
                 .frame(minWidth: 68, alignment: .trailing)
         }
         .padding(.vertical, 4)
-        .opacity(finding.section == .blocked ? 0.7 : 1)
         .contentShape(Rectangle())
     }
 

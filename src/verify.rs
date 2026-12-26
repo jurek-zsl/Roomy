@@ -54,6 +54,8 @@ pub struct Env {
     pub args: Vec<String>,
     /// Open apps by bundle id, read the first time they're needed.
     pub open: std::sync::OnceLock<crate::finders::OpenApps>,
+    /// The list of known folders, loaded the first time it's needed.
+    pub catalog: std::sync::OnceLock<crate::known::Catalog>,
 }
 
 impl Env {
@@ -80,7 +82,18 @@ impl Env {
             names,
             args: run("args="),
             open: Default::default(),
+            catalog: Default::default(),
         }
+    }
+
+    /// Load the open apps and the list of known folders now. Must run before
+    /// parallel work uses them: loading the apps is parallel itself, and two
+    /// workers waiting for it inside the pool would wait for each other forever.
+    pub fn warm(&self, home: &Path) {
+        self.open
+            .get_or_init(|| crate::finders::OpenApps::capture(self));
+        self.catalog
+            .get_or_init(|| crate::known::Catalog::standard(home));
     }
 
     pub fn from_parts(names: &[&str], args: &[&str]) -> Env {
@@ -88,6 +101,7 @@ impl Env {
             names: names.iter().map(|s| s.to_lowercase()).collect(),
             args: args.iter().map(|s| s.to_string()).collect(),
             open: Default::default(),
+            catalog: Default::default(),
         }
     }
 
@@ -100,6 +114,64 @@ impl Env {
 
     pub fn is_running(&self, name: &str) -> bool {
         self.names.contains(&name.to_lowercase())
+    }
+
+    /// The running app or tool a folder belongs to: the one Roomy's list
+    /// names, or the one it's filed under (`Application Support/Google/Chrome`,
+    /// `~/.cache/uv`), or a program running from inside it.
+    pub fn running_owner(&self, path: &Path, home: &Path) -> Option<String> {
+        let inside = format!("{}/", path.to_string_lossy());
+        if self.args.iter().any(|a| a.contains(&inside)) {
+            return Some("a program from this folder".into());
+        }
+        let known = self
+            .catalog
+            .get_or_init(|| crate::known::Catalog::standard(home))
+            .lookup_within(path)
+            .filter(|k| !k.is_general())
+            .map(|k| k.owner);
+        let mut names: Vec<String> = known.into_iter().collect();
+        if let Some((name, kind)) = crate::inspect::owner_name(path, home) {
+            if kind == "app" {
+                // "Google/Chrome" is "Google Chrome"; "BraveSoftware/Brave-Browser" is "Brave Browser".
+                let next = path
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .skip_while(|c| *c != name)
+                    .nth(1);
+                if let Some(next) = next {
+                    names.push(format!("{name} {next}"));
+                    names.push(next);
+                }
+                // Group containers start with a team id: "6N38VWS5BX.ru.keepcoder.Telegram".
+                if let Some((_, rest)) = name.split_once('.').filter(|(_, r)| r.contains('.')) {
+                    names.push(rest.to_string());
+                }
+            }
+            names.push(name);
+        }
+        names.iter().find_map(|n| self.running_app(n))
+    }
+
+    /// The running program with this name, written any way ("Brave-Browser").
+    fn running_app(&self, name: &str) -> Option<String> {
+        let plain = |s: &str| -> String {
+            s.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        let want = plain(name);
+        if want.is_empty() {
+            return None;
+        }
+        let bundle = format!("/{}.app/", name.to_lowercase());
+        if self.names.iter().any(|n| plain(n) == want)
+            || self.args.iter().any(|a| a.to_lowercase().contains(&bundle))
+        {
+            return Some(name.to_string());
+        }
+        self.open_owner(name)
     }
 }
 
@@ -136,6 +208,11 @@ pub fn verify(checks: &[Check], path: &Path, env: &Env, home: &Path) -> Verdict 
                     review.get_or_insert(Verdict::review("can't tell which app this belongs to"));
                 }
             },
+            Check::OwnerNotRunning => {
+                if let Some(app) = env.running_owner(path, home) {
+                    return Verdict::blocked(format!("{app} is running"));
+                }
+            }
             Check::NpxIdle => {
                 if let Some(pkg) = npx_package_in_use(path, env) {
                     return Verdict::blocked(format!("`{pkg}` from here is running"));
@@ -617,5 +694,86 @@ mod tests {
         }
         let v = verify(&checks, &app.join("node_modules"), &env, d.path());
         assert_eq!(v.status, Status::Ready, "idle for a month");
+    }
+
+    fn env_with_apps(names: &[&str], args: &[&str], apps: &[(&str, &str)]) -> Env {
+        let env = Env::from_parts(names, args);
+        env.open
+            .set(crate::finders::OpenApps {
+                ids: apps
+                    .iter()
+                    .map(|(i, n)| (i.to_string(), n.to_string()))
+                    .collect(),
+            })
+            .ok()
+            .unwrap();
+        env
+    }
+
+    #[test]
+    fn a_folder_waits_for_its_owner_to_quit() {
+        let h = Path::new("/h");
+        let check =
+            |path: &str, env: &Env| verify(&[Check::OwnerNotRunning], Path::new(path), env, h);
+        let notion = "/h/Library/Application Support/Notion/Partitions/notion/Service Worker";
+        let open = env_with_apps(&["notion"], &[], &[]);
+        assert_eq!(check(notion, &open).status, Status::Blocked);
+        assert_eq!(check(notion, &open).reason.unwrap(), "Notion is running");
+        let closed = env_with_apps(&["finder"], &[], &[]);
+        assert_eq!(check(notion, &closed).status, Status::Ready);
+
+        // Folders that aren't named exactly like their app.
+        let brave = env_with_apps(&["Brave Browser"], &[], &[]);
+        assert_eq!(
+            check(
+                "/h/Library/Application Support/BraveSoftware/Brave-Browser/Default/Service Worker",
+                &brave
+            )
+            .status,
+            Status::Blocked
+        );
+        let chrome = env_with_apps(&["Google Chrome"], &[], &[]);
+        assert_eq!(
+            check(
+                "/h/Library/Application Support/Google/Chrome/Default/Service Worker",
+                &chrome
+            )
+            .status,
+            Status::Blocked
+        );
+        let telegram = env_with_apps(&[], &[], &[("ru.keepcoder.Telegram", "Telegram")]);
+        assert_eq!(
+            check(
+                "/h/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/stable",
+                &telegram
+            )
+            .status,
+            Status::Blocked
+        );
+        // A tool's dot-folder, and a program running from inside the folder.
+        assert_eq!(
+            check("/h/.cache/uv", &env_with_apps(&["uv"], &[], &[])).status,
+            Status::Blocked
+        );
+        let java = env_with_apps(
+            &["java"],
+            &["java -cp /h/Library/Application Support/PrismLauncher/libraries/a.jar Main"],
+            &[],
+        );
+        assert_eq!(
+            check(
+                "/h/Library/Application Support/PrismLauncher/libraries",
+                &java
+            )
+            .status,
+            Status::Blocked
+        );
+        // Roomy's own command line names the folder it's asked to clean.
+        let own = env_with_apps(
+            &["roomy-engine"],
+            &["roomy-engine clean --json -- /h/.cache/foo"],
+            &[],
+        );
+        assert_eq!(check("/h/.cache/foo", &own).status, Status::Ready);
     }
 }

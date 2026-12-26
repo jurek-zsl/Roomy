@@ -85,16 +85,17 @@ private let map = DiskMap(totalBytes: nil, usedBytes: nil, freeBytes: nil, mappe
             n("/h/Documents", 4_000, known: known("Your files", .userFiles, .no), kind: .personal,
               [n("/h/Documents/app/node_modules", 900, known: known("node_modules", .buildOutput, .yes))]),
             n("/h/.ollama", 500, known: known("Ollama models", .aiModels, .no)),
-            n("/h/Library/Logs", 300, known: known("Your logs", .logs, .yes)),
+            n("/h/Library/Logs", 300, known: known("Your logs", .logs, .yes),
+              [n("/h/Library/Logs/Tool", 200, known: known("Tool logs", .logs, .yes))]),
         ]),
         n("/private/var/vm", 1_000, known: known("Swap", .system, .yes)),
     ]),
 ])
 
-@Test func quickScanPicksTheMostSpecificKnownFolders() {
+@Test func aiScanPicksTheMostSpecificKnownFolders() {
     let picked = AIScanPrompt.knownCandidates(map, home: "/h").map(\.path)
-    #expect(picked == ["/h/.cache/uv", "/h/.cache/huggingface", "/h/Library/Logs"],
-            "inner known folders over the broad cache folder; not tiny ones, ones Roomy already cleans, your files, kept kinds or macOS")
+    #expect(picked == ["/h/.cache/uv", "/h/.cache/huggingface", "/h/Library/Logs/Tool"],
+            "inner known folders over the broad cache folder; not tiny ones, ones Roomy already cleans, your files, main folders, kept kinds or macOS")
 }
 
 @Test func outlineNamesKnownFolders() {
@@ -117,27 +118,6 @@ private let map = DiskMap(totalBytes: nil, usedBytes: nil, freeBytes: nil, mappe
     #expect(store.advice(for: "/h/.cache/uv") != nil, "switching AI keeps Roomy's own answer")
 }
 
-@MainActor @Test func quickScanWorksWithoutAnyAI() async throws {
-    let engine = FakeEngine(scans: [.success(scanResult([]))])
-    engine.mapResult = .success(map)
-    engine.cluesByPath = [
-        "/h/.cache/uv": clues("/h/.cache/uv", known: known("uv cache", .cache, .yes)),
-        "/h/.cache/huggingface": clues("/h/.cache/huggingface", known: known("Hugging Face models", .aiModels, .yes)),
-        "/h/Library/Logs": clues("/h/Library/Logs", known: known("Your logs", .logs, .yes), markers: ["It is a git repository."]),
-    ]
-    let rules = tempRules()
-    let store = CleanerStore(engine: engine, defaults: freshDefaults(), advisors: [FakeAdvisor(status: .notInstalled)], userRules: rules)
-    await store.runQuickScan()
-    #expect(store.aiScanState == .ready)
-    let scan = try #require(store.aiScan)
-    #expect(scan.advisor == "Roomy")
-    #expect(scan.suggestions.map(\.path) == ["/h/.cache/uv", "/h/.cache/huggingface", "/h/Library/Logs"])
-    #expect(scan.suggestions.map(\.name) == ["uv cache", "Hugging Face models", "Your logs"])
-    #expect(store.aiSelected == ["/h/.cache/uv", "/h/.cache/huggingface"], "the git repository stays unticked")
-    await store.addAISuggestions()
-    #expect(rules.contains("/h/.cache/uv"))
-}
-
 @MainActor @Test func aiScanAddsWhatRoomyKnows() async throws {
     let advisor = FakeAdvisor()
     advisor.scanReply = Data(#"""
@@ -149,13 +129,13 @@ private let map = DiskMap(totalBytes: nil, usedBytes: nil, freeBytes: nil, mappe
     engine.cluesByPath = [
         "/h/.cache/uv": clues("/h/.cache/uv", known: known("uv cache", .cache, .yes)),
         "/h/.cache/huggingface": clues("/h/.cache/huggingface", known: known("Hugging Face models", .aiModels, .yes)),
-        "/h/Library/Logs": clues("/h/Library/Logs", known: known("Your logs", .logs, .yes)),
+        "/h/Library/Logs/Tool": clues("/h/Library/Logs/Tool", known: known("Tool logs", .logs, .yes)),
     ]
     let store = CleanerStore(engine: engine, defaults: freshDefaults(), advisors: [advisor], userRules: tempRules())
     await store.loadMap()
     await store.runAIScan()
     let scan = try #require(store.aiScan)
-    #expect(scan.suggestions.map(\.path) == ["/h/.cache/uv", "/h/.cache/huggingface", "/h/Library/Logs"])
+    #expect(scan.suggestions.map(\.path) == ["/h/.cache/uv", "/h/.cache/huggingface", "/h/Library/Logs/Tool"])
     #expect(scan.suggestions[0].advice.kind == .cache, "for a folder Roomy knows, its own label wins")
     #expect(scan.suggestions.allSatisfy { $0.advice.fromRoomy })
 }

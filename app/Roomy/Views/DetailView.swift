@@ -53,14 +53,8 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(finding.reason ?? "In use right now", systemImage: "lock.fill")
                 .foregroundStyle(.orange)
-            if let app = appOwner(finding.path), let running = AppIcons.running(app) {
-                Button("Quit \(running.localizedName ?? app)") {
-                    running.terminate()
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        await store.scan()
-                    }
-                }
+            if let app = finding.holder, AppIcons.running(app) != nil {
+                QuitButton(app: app) { await store.scan() }
                 Text("The app closes normally and may ask you to save. Roomy scans again after.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

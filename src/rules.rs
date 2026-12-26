@@ -35,6 +35,9 @@ pub enum Check {
     /// The app that owns this `Application Support/<App>/...` folder must
     /// not be running.
     AppNotRunning,
+    /// Whatever app or tool this folder belongs to, going by where it is and
+    /// by Roomy's list of known folders, must not be running.
+    OwnerNotRunning,
     /// The project this folder belongs to must not have been worked on in
     /// the last N days. Otherwise it goes to Review: it would just be rebuilt.
     ProjectIdle(u64),
@@ -51,6 +54,7 @@ impl Check {
             ("npx-idle", None) => Ok(Check::NpxIdle),
             ("uv-idle", None) => Ok(Check::UvIdle),
             ("app-not-running", None) => Ok(Check::AppNotRunning),
+            ("owner-not-running", None) => Ok(Check::OwnerNotRunning),
             ("not-running", Some(a)) if !a.is_empty() => Ok(Check::NotRunning(a.to_string())),
             ("lock-free", Some(a)) if !a.is_empty() => Ok(Check::LockFree(a.to_string())),
             ("project-idle", Some(a)) => a
@@ -110,6 +114,13 @@ pub enum FinderKind {
     UnusedPipxTools,
     /// Every app's own folder in ~/Library/Caches, at least `min_mb`.
     AppCaches,
+    /// Caches, models and installers on Roomy's list of known folders that no
+    /// other rule finds, at least `min_mb`.
+    KnownFolders,
+    /// Python environments in your home folder, untouched for `idle_days`.
+    PythonEnvs,
+    /// The offline Rust manual in each toolchain.
+    RustDocs,
 }
 
 impl FinderKind {
@@ -125,6 +136,9 @@ impl FinderKind {
             "unused-uv-tools" => FinderKind::UnusedUvTools,
             "unused-pipx-tools" => FinderKind::UnusedPipxTools,
             "app-caches" => FinderKind::AppCaches,
+            "known-folders" => FinderKind::KnownFolders,
+            "python-envs" => FinderKind::PythonEnvs,
+            "rust-docs" => FinderKind::RustDocs,
             _ => return None,
         })
     }
@@ -296,6 +310,19 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             })
         })
         .collect()
+}
+
+/// Rules from a person's own file. The ones the app wrote when you agreed to
+/// a suggestion (category "ai") always wait for the folder's owner to quit,
+/// also those written before this check existed.
+pub fn parse_user_rules(text: &str) -> Result<Vec<Rule>, String> {
+    let mut rules = parse_rules(text)?;
+    for r in &mut rules {
+        if r.category == "ai" && !r.checks.contains(&Check::OwnerNotRunning) {
+            r.checks.push(Check::OwnerNotRunning);
+        }
+    }
+    Ok(rules)
 }
 
 /// Where Claude Code keeps each session's temp files (builds, screenshots).
@@ -565,5 +592,30 @@ match = { path = "~/x" }
     #[test]
     fn parses_app_not_running() {
         assert_eq!(Check::parse("app-not-running"), Ok(Check::AppNotRunning));
+    }
+
+    #[test]
+    fn agreed_folders_always_wait_for_their_app() {
+        let text = r#"
+[[rule]]
+id = "user-1"
+category = "ai"
+risk = "review"
+explain = "e"
+match = { path = "~/x" }
+
+[[rule]]
+id = "mine"
+category = "app-cache"
+risk = "review"
+explain = "e"
+match = { path = "~/y" }
+"#;
+        let r = parse_user_rules(text).unwrap();
+        assert_eq!(r[0].checks, [Check::OwnerNotRunning]);
+        assert!(
+            r[1].checks.is_empty(),
+            "rules you wrote yourself stay as written"
+        );
     }
 }

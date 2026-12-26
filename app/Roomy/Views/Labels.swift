@@ -14,7 +14,7 @@ extension Section {
         switch self {
         case .safeNow: "Caches and build output. Apps and tools make them again when needed."
         case .review: "Might hold something you want. Tick only what you don't need. Most go to the Trash first."
-        case .blocked: "An app or tool is using these. Quit it, then scan again."
+        case .blocked: "An app or tool is using these. Quit it and Roomy looks again."
         }
     }
 
@@ -54,6 +54,7 @@ struct CategoryStyle {
         case "xcode": (symbol, tint) = ("iphone", .blue)
         case "download": (symbol, tint) = ("arrow.down.circle.fill", .cyan)
         case "browser": (symbol, tint) = ("globe", .blue)
+        case "known": (symbol, tint) = ("archivebox.fill", .teal)
         case "ai": (symbol, tint) = ("sparkles", .purple)
         case "tool": (symbol, tint) = ("terminal.fill", .indigo)
         case "files": (symbol, tint) = ("doc.fill", .orange)
@@ -103,6 +104,41 @@ enum AppIcons {
             $0.localizedName?.caseInsensitiveCompare(app) == .orderedSame
                 || $0.bundleURL?.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(app) == .orderedSame
         }
+    }
+}
+
+/// Quits an app the normal way (it may ask you to save), waits until it's
+/// gone, then looks again. Shown only while that app is open.
+struct QuitButton: View {
+    let app: String
+    let then: () async -> Void
+    @State private var waiting = false
+
+    var body: some View {
+        if let running = AppIcons.running(app) {
+            Button(waiting ? "Quitting…" : "Quit \(running.localizedName ?? app)") {
+                waiting = true
+                running.terminate()
+                Task {
+                    // Up to 15 seconds: it may be asking you to save something.
+                    for _ in 0..<60 where !running.isTerminated { try? await Task.sleep(for: .milliseconds(250)) }
+                    waiting = false
+                    if running.isTerminated { await then() }
+                }
+            }
+            .controlSize(.small)
+            .disabled(waiting)
+            .help("The app closes normally and may ask you to save. Roomy looks again after.")
+        }
+    }
+}
+
+extension Finding {
+    /// The app that has this item open.
+    var holder: String? {
+        guard section == .blocked else { return nil }
+        if let reason, reason.hasSuffix(" is running") { return String(reason.dropLast(" is running".count)) }
+        return appOwner(path)
     }
 }
 

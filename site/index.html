@@ -311,17 +311,17 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: 
 
       <div class="row">
         <div class="text">
-          <span class="tag" style="--tint:var(--green)">Quick Scan</span>
+          <span class="tag" style="--tint:var(--green)">Known folders</span>
           <h3>400 kinds of folders, known by heart.</h3>
-          <p>Hugging Face models, Xcode's DerivedData, Docker's disk, Chrome's built-in AI model, Claude's virtual machine. Roomy recognizes them offline, in seconds, and tells you the right way to free each one.</p>
+          <p>Hugging Face models, Xcode's DerivedData, Docker's disk, Chrome's built-in AI model, Claude's virtual machine. Roomy recognizes them offline and lists the ones that come back by themselves in every scan, with the right way to free each one.</p>
           <ul>
             <li>Nothing leaves your Mac</li>
             <li>The tool's own command when there is one: uv cache clean, hf cache delete</li>
             <li>Explains 97% of the big folders on the Mac it was tested on</li>
           </ul>
         </div>
-        <div class="window"><div class="chrome"><i></i><i></i><i></i><span>Quick Scan</span></div>
-          <picture><source media="(prefers-color-scheme: dark)" srcset="images/quick-scan-dark.png"><img src="images/quick-scan.png" alt="Quick Scan results: Hugging Face models, uv cache and app caches, each with the best way to free it" loading="lazy"></picture>
+        <div class="window"><div class="chrome"><i></i><i></i><i></i><span>Hugging Face models</span></div>
+          <picture><source media="(prefers-color-scheme: dark)" srcset="images/known-dark.png"><img src="images/known.png" alt="Hugging Face models: what they are, why Roomy found them and the best way to free them" loading="lazy"></picture>
         </div>
       </div>
 
@@ -329,11 +329,11 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: 
         <div class="text">
           <span class="tag" style="--tint:#bf5af2">AI Scan</span>
           <h3>Bring your own AI. Roomy keeps it honest.</h3>
-          <p>For folders nobody has seen before, let Claude, Codex or Gemini read the map of your disk, on your own account. You see exactly what's sent first: folder names and sizes, never file contents.</p>
+          <p>For folders nobody has seen before, let Claude, Codex or Gemini read the map of your disk, on your own account. You can see exactly what's sent first: folder names and sizes, never file contents.</p>
           <ul>
             <li>Every suggestion is checked on disk before you see it</li>
             <li>Running apps, your own folders and databases are always kept</li>
-            <li>The AI never deletes anything</li>
+            <li>Tick, confirm and clean right there. The AI never deletes anything</li>
           </ul>
         </div>
         <div class="window"><div class="chrome"><i></i><i></i><i></i><span>AI Scan</span></div>
@@ -458,7 +458,7 @@ that the list doesn't know yet, and add them. Don't delete or change anything on
   <section id="faq" class="safety">
     <div class="wrap">
       <div class="intro"><h2>Questions.</h2></div>
-      <details><summary>Does Roomy send my files anywhere?</summary><p>No. Scanning, Quick Scan and cleaning all happen on your Mac. Only if you start an AI Scan or ask an AI about a folder does Roomy send folder names and sizes, never file contents, to the AI you chose, after showing you exactly what goes.</p></details>
+      <details><summary>Does Roomy send my files anywhere?</summary><p>No. Scanning and cleaning both happen on your Mac. Only if you start an AI Scan or ask an AI about a folder does Roomy send folder names and sizes, never file contents, to the AI you chose. You can see exactly what goes before you start.</p></details>
       <details><summary>Do I need an AI subscription?</summary><p>No. Roomy's own rules and its list of known folders work offline. AI Scan is optional and uses the Claude Code, Codex or Gemini command you already have.</p></details>
       <details><summary>Why does it ask for Full Disk Access?</summary><p>macOS hides other apps' containers, Mail and system data from apps by default. With access, Roomy can map the whole disk and find leftovers. It still only cleans what you confirm.</p></details>
       <details><summary>Can I get something back?</summary><p>Yes. Anything that isn't a cache that rebuilds itself goes to the Trash, so you can put it back until you empty the Trash.</p></details>
