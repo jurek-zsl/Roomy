@@ -4,6 +4,8 @@ struct ConfirmSheet: View {
     @Environment(CleanerStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let items: [Finding]
+    /// Suggestions from AI Scan, which become Review rules first.
+    var fromAI = false
 
     var body: some View {
         @Bindable var store = store
@@ -42,7 +44,9 @@ struct ConfirmSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Clean") {
                     dismiss()
-                    Task { await store.clean(items) }
+                    Task {
+                        if fromAI { await store.cleanAISuggestions(items) } else { await store.clean(items) }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)

@@ -4,9 +4,10 @@
 //! add their own in `~/Library/Application Support/Roomy/known.toml`.
 
 use glob::{MatchOptions, Pattern};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 pub const BUILT_IN: &str = include_str!("../rules/known.toml");
 
@@ -45,6 +46,111 @@ pub struct Known {
     /// Its owner is running right now (set when a folder is inspected).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
+}
+
+/// The part of a pattern before its first wildcard.
+fn fixed_part(pattern: &str) -> PathBuf {
+    pattern
+        .split_inclusive('/')
+        .take_while(|c| !c.contains(['*', '?', '[']))
+        .collect::<String>()
+        .into()
+}
+
+/// Finds the folders patterns mean, reading each folder on the disk once
+/// however many patterns go through it. Never follows links.
+#[derive(Default)]
+struct Listings {
+    /// Names inside a folder, sorted, and whether each is a real folder.
+    seen: HashMap<PathBuf, Vec<(String, bool)>>,
+}
+
+impl Listings {
+    /// Read the folders not read yet, many at a time.
+    fn read(&mut self, dirs: &[PathBuf]) {
+        let new: Vec<_> = dirs
+            .par_iter()
+            .filter(|d| !self.seen.contains_key(*d))
+            .map(|d| {
+                let mut names: Vec<(String, bool)> = std::fs::read_dir(d)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| {
+                        let folder = e.file_type().is_ok_and(|t| t.is_dir());
+                        Some((e.file_name().into_string().ok()?, folder))
+                    })
+                    .collect();
+                names.sort();
+                (d.clone(), names)
+            })
+            .collect();
+        self.seen.extend(new);
+    }
+
+    /// The real folders matching this pattern.
+    fn expand(&mut self, pattern: &str) -> Vec<PathBuf> {
+        self.walk(pattern, false)
+    }
+
+    /// Everything matching this pattern, files too.
+    fn expand_any(&mut self, pattern: &str) -> Vec<PathBuf> {
+        self.walk(pattern, true)
+    }
+
+    fn walk(&mut self, pattern: &str, files: bool) -> Vec<PathBuf> {
+        let parts: Vec<&str> = pattern.split('/').filter(|c| !c.is_empty()).collect();
+        let mut at = vec![PathBuf::from("/")];
+        let mut listed = false;
+        for (n, part) in parts.iter().enumerate() {
+            let any = files && n + 1 == parts.len();
+            let wild = part.contains(['*', '?', '[']);
+            let glob = Pattern::new(part).ok().filter(|_| wild);
+            listed |= wild;
+            if listed {
+                self.read(&at);
+            }
+            let mut next = Vec::new();
+            for dir in at {
+                if !listed {
+                    // Before the first wildcard there's one place to look.
+                    let p = dir.join(part);
+                    let there = std::fs::symlink_metadata(&p);
+                    if there.is_ok_and(|m| any || m.is_dir() || (n == 0 && m.is_symlink())) {
+                        next.push(p);
+                    }
+                    continue;
+                }
+                let names = &self.seen[&dir];
+                match &glob {
+                    Some(g) => next.extend(
+                        names
+                            .iter()
+                            .filter(|(name, folder)| (any || *folder) && g.matches_with(name, OPTS))
+                            .map(|(name, _)| dir.join(name)),
+                    ),
+                    None => {
+                        if let Ok(i) = names.binary_search_by(|(name, _)| name.as_str().cmp(part))
+                            && (any || names[i].1)
+                        {
+                            next.push(dir.join(part));
+                        }
+                    }
+                }
+            }
+            at = next;
+        }
+        at
+    }
+}
+
+impl Known {
+    /// A general pattern ("An app's cache"), not a folder known by name.
+    pub fn is_general(&self) -> bool {
+        self.owner.starts_with("An app")
+            || self.owner.starts_with("A command-line")
+            || self.owner == "Apps"
+    }
 }
 
 #[derive(Deserialize)]
@@ -247,6 +353,107 @@ impl Catalog {
             .any(|(p, i, project)| !project && p.as_str().starts_with(&inside) && !sweepable(*i))
     }
 
+    /// Is this an entry worth offering for removal: a cache, models or build
+    /// output that come back by themselves, or logs and installers? The same
+    /// line the app draws for an AI's answers.
+    fn removable(&self, i: usize) -> bool {
+        let e = &self.entries[i];
+        match e.kind.as_str() {
+            "logs" | "installers" => true,
+            "cache" | "aiModels" | "buildOutput" => e.regrows == "yes",
+            _ => false,
+        }
+    }
+
+    /// Every folder on this Mac the list calls removable, in your home or
+    /// your temp folder: the most specific ones, except that one tool's
+    /// folder stays whole. Folders holding something worth keeping are left out.
+    pub fn removable_folders(&self, home: &Path, tmp: Option<&Path>) -> Vec<(PathBuf, Known)> {
+        let tmp = tmp.map(crate::map::real_path);
+        let skip: Vec<PathBuf> = [
+            // Your own folders, and places other rules sweep app by app.
+            "Documents",
+            "Desktop",
+            "Movies",
+            "Pictures",
+            "Music",
+            "Library/Caches",
+            "Library/Logs",
+            // Holds sign-in cookies next to the cache.
+            "Library/HTTPStorages",
+            // macOS checks, and may ask you, each time one app opens
+            // another's container. A plain scan shouldn't set that off.
+            "Library/Containers",
+            "Library/Group Containers",
+        ]
+        .iter()
+        .map(|d| home.join(d))
+        .collect();
+        let mut dirs = Listings::default();
+        let mut hits: HashMap<PathBuf, usize> = HashMap::new();
+        for (pat, i, project) in &self.patterns {
+            let e = &self.entries[*i];
+            // An app's "Downloads" or "Updates" folder could be yours: too loose a guess.
+            let loose = e.is_general() && e.kind == "installers";
+            if *project || self.broad[*i] || loose || !self.removable(*i) {
+                continue;
+            }
+            // Don't even open the skipped places.
+            let fixed = fixed_part(pat.as_str());
+            if skip.iter().any(|s| fixed.starts_with(s)) {
+                continue;
+            }
+            for p in dirs.expand(pat.as_str()) {
+                let in_tmp = tmp
+                    .as_ref()
+                    .is_some_and(|t| p != *t && crate::map::real_path(&p).starts_with(t));
+                if !hits.contains_key(&p)
+                    && (in_tmp || (p.starts_with(home) && !skip.iter().any(|s| p.starts_with(s))))
+                    && !crate::scan::is_roomys_own(&p, home)
+                    && !crate::clean::PROTECTED.iter().any(|m| p == home.join(m))
+                    && self.find(&p, false) == Some(*i)
+                {
+                    hits.insert(p, *i);
+                }
+            }
+        }
+        // Folders with something worth keeping inside.
+        for (pat, i, project) in &self.patterns {
+            if *project || self.removable(*i) {
+                continue;
+            }
+            // Most of these can't be inside a hit: don't look those up.
+            let fixed = fixed_part(pat.as_str());
+            if hits
+                .keys()
+                .any(|h| h.starts_with(&fixed) || fixed.starts_with(h))
+            {
+                for kept in dirs.expand_any(pat.as_str()) {
+                    for a in kept.ancestors().skip(1) {
+                        hits.remove(a);
+                    }
+                }
+            }
+        }
+        // A folder of several tools' caches gives way to what's inside it;
+        // one tool's own folder stays whole.
+        let owner = |i: &usize| self.entries[*i].owner.as_str();
+        let mixed: HashSet<&Path> = hits
+            .iter()
+            .flat_map(|(q, j)| q.ancestors().skip(1).map(move |a| (a, j)))
+            .filter(|(a, j)| hits.get(*a).is_some_and(|i| owner(i) != owner(j)))
+            .map(|(a, _)| a)
+            .collect();
+        let outer = |p: &Path| hits.contains_key(p) && !mixed.contains(p);
+        let mut out: Vec<(PathBuf, Known)> = hits
+            .iter()
+            .filter(|(p, _)| outer(p) && !p.ancestors().skip(1).any(outer))
+            .map(|(p, i)| (p.clone(), self.entries[*i].clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// The entry for this folder, or for the nearest known folder it's in.
     pub fn lookup_within(&self, path: &Path) -> Option<Known> {
         if let Some(k) = self.lookup(path) {
@@ -264,7 +471,6 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
     #[test]
     fn tells_a_plain_cache_from_one_holding_more() {
@@ -566,5 +772,64 @@ regrows = "no"
             let path = crate::rules::expand_home(p, home);
             assert!(c.lookup(&path).is_some(), "{p} isn't known");
         }
+    }
+
+    #[test]
+    fn removable_folders_are_the_most_specific_ones() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let entry = |path: &str, owner: &str, kind: &str, regrows: &str| {
+            format!(
+                "[[folder]]\npath = \"{path}\"\nname = \"{owner} x\"\nowner = \"{owner}\"\nwhat = \"w\"\nkind = \"{kind}\"\nregrows = \"{regrows}\"\n"
+            )
+        };
+        let list = [
+            entry("~/.cache/uv", "uv", "cache", "yes"),
+            entry("~/.cache/uv/wheels", "uv", "cache", "yes"),
+            entry("~/.cache/hf", "HF", "aiModels", "yes"),
+            entry("~/.cache", "Many tools", "cache", "yes"),
+            entry("~/.pulled", "Ollama", "aiModels", "no"),
+            entry("~/.mixed", "Mixed", "cache", "yes"),
+            entry("~/.mixed/envs", "Mixed", "toolchain", "no"),
+            entry("~/.empty-mixed", "Empty", "cache", "yes"),
+            entry("~/.empty-mixed/envs", "Empty", "toolchain", "no"),
+            entry("~/Documents/*/cache", "Doc", "cache", "yes"),
+            entry(
+                "~/Library/Application Support/*/Downloads",
+                "An app",
+                "installers",
+                "yes",
+            ),
+            entry("~/.gone", "Gone", "cache", "yes"),
+            entry("~/.config", "Config", "cache", "yes"),
+            entry(
+                "~/Library/Containers/*/Data/Library/Caches",
+                "An app",
+                "cache",
+                "yes",
+            ),
+        ]
+        .concat();
+        for d in [
+            ".cache/uv/wheels",
+            ".cache/hf",
+            ".pulled",
+            ".mixed/envs",
+            ".empty-mixed",
+            ".config",
+            "Documents/a/cache",
+            "Library/Containers/com.x.app/Data/Library/Caches",
+            "Library/Application Support/Torrents/Downloads",
+        ] {
+            std::fs::create_dir_all(h.join(d)).unwrap();
+        }
+        let c = Catalog::parse(&[&list], h).unwrap();
+        let mut got: Vec<String> = c
+            .removable_folders(h, None)
+            .into_iter()
+            .map(|(p, _)| p.strip_prefix(h).unwrap().to_string_lossy().into_owned())
+            .collect();
+        got.sort();
+        assert_eq!(got, [".cache/hf", ".cache/uv", ".empty-mixed"]);
     }
 }

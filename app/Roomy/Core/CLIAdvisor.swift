@@ -285,17 +285,47 @@ struct CLIAdvisor: FolderAdvisor {
     func request(system: String, prompt: String, schema: String, timeout: TimeInterval) async throws -> Data {
         guard let binary else { throw EngineError.failed(statusMessage(.notInstalled)) }
         let tool = tool
-        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            DispatchQueue.global().async {
-                cont.resume(with: Result {
-                    try CLIAdvisor.run(tool, binary: binary, system: system, prompt: prompt, schema: schema, timeout: timeout)
-                })
+        let stop = Stop()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+                DispatchQueue.global().async {
+                    cont.resume(with: Result {
+                        try CLIAdvisor.run(tool, binary: binary, system: system, prompt: prompt, schema: schema, timeout: timeout, stop: stop)
+                    })
+                }
+            }
+        } onCancel: {
+            stop.now()
+        }
+    }
+
+    /// Ends the tool when the request is cancelled, also when that happens
+    /// before it has started.
+    private final class Stop: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var stopped = false
+
+        var isStopped: Bool { lock.withLock { stopped } }
+
+        func start(_ p: Process) throws {
+            try lock.withLock {
+                if stopped { throw CancellationError() }
+                try p.run()
+                process = p
+            }
+        }
+
+        func now() {
+            lock.withLock {
+                stopped = true
+                if let process, process.isRunning { process.terminate() }
             }
         }
     }
 
     private static func run(_ tool: Tool, binary: String, system: String, prompt: String, schema: String,
-                            timeout: TimeInterval) throws -> Data {
+                            timeout: TimeInterval, stop: Stop) throws -> Data {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appending(path: "roomy-ask-\(UUID().uuidString)")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -317,7 +347,7 @@ struct CLIAdvisor: FolderAdvisor {
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = stderr
-        try p.run()
+        try stop.start(p)
 
         var errData = Data()
         let errDone = DispatchSemaphore(value: 0)
@@ -336,6 +366,7 @@ struct CLIAdvisor: FolderAdvisor {
         let out = stdout.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         errDone.wait()
+        if stop.isStopped { throw CancellationError() }
 
         if p.terminationReason == .uncaughtSignal {
             throw EngineError.failed("\(tool.title) took longer than \(Int(timeout)) seconds.")

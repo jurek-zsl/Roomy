@@ -421,12 +421,14 @@ impl Walk<'_> {
     }
 }
 
-/// Add up what the scan can free in each folder of the map.
+/// Add up what the scan can free in each folder of the map. The findings'
+/// paths must be real ones (see `real_path`).
 pub fn annotate(node: &mut Node, findings: &[&Finding]) {
+    let here = real_path(&node.path);
     let mine: Vec<&Finding> = findings
         .iter()
         .copied()
-        .filter(|f| f.path.starts_with(&node.path))
+        .filter(|f| f.path.starts_with(&here))
         .collect();
     if matches!(node.kind, Kind::Files | Kind::Other) {
         // These stand for leftovers of the parent; findings belong to named folders.
@@ -452,16 +454,32 @@ pub fn label(node: &mut Node, catalog: &crate::known::Catalog) {
     }
 }
 
+/// `/var`, `/tmp` and `/etc` are links into `/private`; the map uses the real place.
+pub fn real_path(path: &Path) -> PathBuf {
+    if ["/var", "/tmp", "/etc"].iter().any(|p| path.starts_with(p)) {
+        Path::new("/private").join(path.strip_prefix("/").unwrap_or(path))
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Map all roots, mark what the findings can free, and list the largest files.
 pub fn build(
     roots: &[PathBuf],
     findings: &[Finding],
     opts: &MapOptions,
 ) -> (Vec<Node>, Vec<LargeFile>) {
-    let refs: Vec<&Finding> = findings
+    // The scan says /var/folders, the disk walk /private/var/folders: same place.
+    let real: Vec<Finding> = findings
         .iter()
         .filter(|f| f.section() != crate::Section::Blocked)
+        .cloned()
+        .map(|mut f| {
+            f.path = real_path(&f.path);
+            f
+        })
         .collect();
+    let refs: Vec<&Finding> = real.iter().collect();
     let walked: Vec<(Node, Vec<(u64, PathBuf, u64)>)> = roots
         .par_iter()
         .filter_map(|r| map_root_with_files(r, opts))
@@ -481,9 +499,10 @@ pub fn build(
         .into_iter()
         .map(|(bytes, path, modified)| {
             let path = shown(&path);
+            let real = real_path(&path);
             let cleanable = refs
                 .iter()
-                .filter(|f| path.starts_with(&f.path))
+                .filter(|f| real.starts_with(&f.path))
                 .map(|f| f.bytes_freed)
                 .max()
                 .unwrap_or(0)
@@ -879,5 +898,27 @@ mod tests {
         let root = map_root(h, &opts(h)).unwrap();
         fs::set_permissions(h.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(find(&root, "locked").kind, Kind::Unreadable);
+    }
+
+    #[test]
+    fn a_finding_in_var_counts_in_private_var() {
+        let at = "/private/var/folders/xx/yy/C/clang/ModuleCache";
+        let mut node = Node {
+            path: at.into(),
+            name: "ModuleCache".into(),
+            kind: Kind::Folder,
+            bytes: 500,
+            cleanable: 0,
+            children: vec![],
+            known: None,
+        };
+        let mut f = finding(Path::new("/var/folders/xx/yy/C/clang/ModuleCache"), 500);
+        f.path = real_path(&f.path);
+        annotate(&mut node, &[&f]);
+        assert_eq!(node.cleanable, 500);
+        assert_eq!(
+            real_path(Path::new("/Users/me/var")),
+            Path::new("/Users/me/var")
+        );
     }
 }

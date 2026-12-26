@@ -32,6 +32,8 @@ enum Snap {
 
 final class FixtureEngine: CleanEngine, @unchecked Sendable {
     let result: ScanResult
+    /// More folders in your home, for one screen.
+    var extra: [MapNode] = []
     init() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "scan.json")
         result = try ScanResult.decode(Data(contentsOf: url))
@@ -53,7 +55,14 @@ final class FixtureEngine: CleanEngine, @unchecked Sendable {
 
     func map() throws -> DiskMap {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "map.json")
-        return try DiskMap.decode(Data(contentsOf: url))
+        let map = try DiskMap.decode(Data(contentsOf: url))
+        guard !extra.isEmpty else { return map }
+        func adding(_ n: MapNode) -> MapNode {
+            let kids = n.path == "/Users/you" ? n.children + extra : n.children.map(adding)
+            return MapNode(path: n.path, name: n.name, kind: n.kind, bytes: n.bytes, cleanable: n.cleanable, children: kids, known: n.known)
+        }
+        return DiskMap(totalBytes: map.totalBytes, usedBytes: map.usedBytes, freeBytes: map.freeBytes, mappedBytes: map.mappedBytes,
+                       cleanableBytes: map.cleanableBytes, elapsedMs: map.elapsedMs, roots: map.roots.map(adding), largeFiles: map.largeFiles)
     }
     func clean(paths: [String], trash: Bool) -> AsyncThrowingStream<CleanEvent, Error> {
         AsyncThrowingStream { $0.finish() }
@@ -124,10 +133,10 @@ struct SnapAdvisor: FolderAdvisor {
     func status() -> AdvisorStatus { current }
     func request(system: String, prompt: String, schema: String, timeout: TimeInterval) async throws -> Data {
         Data(#"""
-        {"overview":"Most of your space is in Claude's app data and developer caches. The biggest easy wins are downloaded AI models and the uv package cache, which come back by themselves when needed.","suggestions":[
-         {"path":"~/.cache/huggingface","what":"AI models that Python tools downloaded from Hugging Face. They download again the next time a tool needs one.","kind":"aiModels","regrows":"yes"},
-         {"path":"~/.cache/uv","what":"The uv package manager's cache of Python packages. uv fills it again as you install packages.","kind":"cache","regrows":"yes"},
-         {"path":"~/Library/pnpm","what":"pnpm's shared store of JavaScript packages. Projects download them again on the next install.","kind":"cache","regrows":"yes"},
+        {"overview":"Most of your space is in app data and developer tools, which are in use. The easy wins are update files and installers your games left behind, and one Python setup looks abandoned.","suggestions":[
+         {"path":"~/Skyline/update-cache","what":"Update files a game keeps after installing them. The launcher downloads what it needs again.","kind":"cache","regrows":"yes"},
+         {"path":"~/GameHub/installers","what":"Installers a game launcher downloaded and has already used.","kind":"installers","regrows":"no"},
+         {"path":"~/old-voice-env","what":"Python packages for a text-to-speech project, installed into a folder of their own.","kind":"toolchain","regrows":"unsure"},
          {"path":"~/Library/Application Support/Steam","what":"Steam's games and their saved data.","kind":"appData","regrows":"no"},
          {"path":"/Users/you/not-on-the-map","what":"Made up.","kind":"cache","regrows":"yes"}]}
         """#.utf8)
@@ -171,20 +180,45 @@ struct SnapAdvisor: FolderAdvisor {
 @MainActor @Test func snapshotOnboardingAndAIScan() async throws {
     let rules = UserRules(file: FileManager.default.temporaryDirectory.appending(path: "snap-\(UUID())/r.toml"), home: "/Users/you")
     let d = UserDefaults(suiteName: "snap-\(UUID().uuidString)")!
-    let store = CleanerStore(engine: try FixtureEngine(), defaults: d, advisors: [SnapAdvisor(current: .ready)], userRules: rules)
+    let engine = try FixtureEngine()
+    engine.extra = [("Skyline/update-cache", 2_300_000_000), ("GameHub/installers", 1_200_000_000), ("old-voice-env", 1_400_000_000)].map { path, bytes in
+        MapNode(path: "/Users/you/" + path, name: (path as NSString).lastPathComponent, kind: .folder, bytes: bytes, cleanable: 0, children: [])
+    }
+    let store = CleanerStore(engine: engine, defaults: d, advisors: [SnapAdvisor(current: .ready)], userRules: rules)
     for step in [1, 2] {
         try Snap.render("welcome-\(step)", IntroView(step: step).environment(store), size: CGSize(width: 760, height: 640))
     }
     try Snap.render("ai-scan-start", AIScanView().environment(store), size: CGSize(width: 900, height: 480))
-    await store.loadMap()
-    await store.runQuickScan()
-    try Snap.render("quick-scan", AIScanView().environment(store), size: CGSize(width: 900, height: 900))
-    try Snap.render("quick-scan", AIScanView().environment(store), size: CGSize(width: 900, height: 900), dark: true)
+    await store.scan()
     await store.runAIScan()
-    try Snap.render("ai-scan", AIScanView().environment(store), size: CGSize(width: 900, height: 1100))
-    try Snap.render("ai-scan", AIScanView().environment(store), size: CGSize(width: 900, height: 1100), dark: true)
+    for dark in [false, true] {
+        try Snap.render("ai-scan", AIScanView(open: ["/Users/you/old-voice-env"], showKept: true).environment(store),
+                        size: CGSize(width: 900, height: 660), dark: dark)
+    }
+    try Snap.render("ai-confirm", ConfirmSheet(items: store.aiFindings).environment(store), size: CGSize(width: 460, height: 330))
+    store.startAIScan()
+    try Snap.render("ai-scan-working", AIScanView().environment(store), size: CGSize(width: 900, height: 480))
+    store.cancelAIScan()
+    let none = CleanerStore(engine: try FixtureEngine(), defaults: UserDefaults(suiteName: "snap-\(UUID().uuidString)")!,
+                            advisors: [SnapAdvisor(current: .notInstalled)],
+                            userRules: UserRules(file: FileManager.default.temporaryDirectory.appending(path: "snap-\(UUID())/r.toml"), home: "/Users/you"))
+    try Snap.render("ai-scan-no-ai", AIScanView().environment(none), size: CGSize(width: 900, height: 480))
 }
 
+
+/// Folders Roomy recognizes, and what an open app does to a row in Clean.
+@MainActor @Test func snapshotKnownAndInUse() async throws {
+    let store = try await scannedStore()
+    let known = try #require(store.result?.findings.first { $0.rule == "known-folder" })
+    for dark in [false, true] {
+        try Snap.render("known", DetailView(finding: known).environment(store), size: CGSize(width: 560, height: 430), dark: dark)
+    }
+    let finder = Finding(rule: "known-folder", name: "Held by an open app", category: "known", risk: .review, status: .blocked,
+                         section: .blocked, reason: "Finder is running", path: "/Users/you/Library/Example", bytesOnDisk: 1_000_000_000,
+                         bytesFreed: 1_000_000_000, files: 1, clean: nil, explain: "", method: .delete)
+    let rows = [finder] + (store.result?.findings ?? []).filter { $0.section == .blocked && !$0.name.hasSuffix("web cache") }
+    try Snap.render("in-use", VStack { ForEach(rows) { FindingRow(finding: $0) } }.padding().environment(store), size: CGSize(width: 700, height: 220))
+}
 
 @MainActor @Test func snapshotUninstallAndSystemData() async throws {
     let apps = [("Slack", 1_976_000_000), ("Xcode", 4_010_000_000), ("Microsoft Word", 2_950_000_000), ("Spotify", 460_000_000), ("Figma", 520_000_000)]

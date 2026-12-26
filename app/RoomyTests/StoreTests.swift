@@ -9,6 +9,7 @@ final class FakeEngine: CleanEngine, @unchecked Sendable {
     private var streamError: EngineError?
     private var scanDelay: Duration
     var mapResult: Result<DiskMap, EngineError> = .failure(.failed("no map"))
+    var mapDelay: Duration = .zero
     private(set) var mapCount = 0
     private(set) var scanCount = 0
     private(set) var cleanCalls: [(paths: [String], trash: Bool)] = []
@@ -35,6 +36,7 @@ final class FakeEngine: CleanEngine, @unchecked Sendable {
 
     func map() async throws -> DiskMap {
         let r = lock.withLock { mapCount += 1; return mapResult }
+        if mapDelay > .zero { try await Task.sleep(for: mapDelay) }
         return try r.get()
     }
 
@@ -314,7 +316,11 @@ final class FakeAdvisor: FolderAdvisor, @unchecked Sendable {
     }
     func status() -> AdvisorStatus { current }
     var scanReply: Data?
+    var scanDelay: Duration = .zero
+    private(set) var scanRequests = 0
     func request(system: String, prompt: String, schema: String, timeout: TimeInterval) async throws -> Data {
+        scanRequests += 1
+        if scanDelay > .zero { try await Task.sleep(for: scanDelay) }
         guard let scanReply else { throw EngineError.failed("no reply") }
         return scanReply
     }
@@ -437,9 +443,8 @@ func tempRules() -> UserRules {
     #expect(s.advice.verdict == .review)
     #expect(store.aiScan?.overview == "Most space is in caches.")
     #expect(store.aiSelected == [s.path], "what Roomy agrees with starts ticked")
-    await store.addAISuggestions()
-    #expect(rules.contains(s.path))
-    #expect(store.isAccepted(s.path))
+    #expect(!rules.contains(s.path), "nothing is saved until you confirm")
+    #expect(store.aiFindings.map(\.path) == [s.path])
 }
 
 @MainActor private func storeWithLargeFiles(_ files: [LargeFile]) async -> CleanerStore {

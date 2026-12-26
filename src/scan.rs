@@ -107,7 +107,7 @@ pub fn path_candidates_in(
 
 /// Whether the item or anything inside it changed after `cutoff`. A folder
 /// that can't be read counts as changed, so it is left alone.
-fn changed_since(path: &Path, cutoff: SystemTime) -> bool {
+pub(crate) fn changed_since(path: &Path, cutoff: SystemTime) -> bool {
     let Ok(md) = fs::symlink_metadata(path) else {
         return true;
     };

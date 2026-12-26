@@ -86,17 +86,17 @@ Switch between three views of the same map:
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/quick-scan-dark.png">
-    <img src="docs/images/quick-scan.png" width="640" alt="Quick Scan: Roomy's overview, then Hugging Face models, uv cache and Your caches marked probably not needed, each with the best way to free it">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/known-dark.png">
+    <img src="docs/images/known.png" width="560" alt="Hugging Face models in Clean: 4.1 GB, what they are, why they were found and the best way to free them">
   </picture>
 </p>
 
 Most big folders on a Mac are well known: uv's cache, Hugging Face models, Xcode's DerivedData, simulators, Docker's disk, Chrome's built-in AI model, Claude's virtual machine. Roomy ships a list of about 400 of them ([`rules/known.toml`](rules/known.toml)). The list covers macOS and Apple's tools, Homebrew, every common language's caches, containers and VMs, AI models and AI coding tools, editors, browsers, chat and office apps, games and media apps. General patterns catch any app's caches, logs and update downloads.
 
-- **Quick Scan** in the AI Scan tab checks the whole map against the list in seconds, with no AI and nothing sent anywhere. On the Mac above it explains 97% of the folders over 100 MB.
-- **What is this?** answers a known folder at once and says the best way to free it (`uv cache clean`, `hf cache delete`, Xcode's Components settings). You can still ask an AI for more.
+- **Clean lists them by itself.** Every scan looks for the known folders that come back on their own (caches, downloaded models, build output, logs, installers) and are 50 MB or more, and puts them under *Review first*, never ticked for you. No AI, and nothing is sent anywhere.
+- **What is this?** in the Space Map answers a known folder at once and says the best way to free it (`uv cache clean`, `hf cache delete`, Xcode's Components settings). You can still ask an AI for more.
 - **The AI Scan** sees the names too, so it spends its time on what Roomy doesn't know, and Roomy's own label wins for folders it knows.
-- The same limits apply as for the AI: a running app's folder, your own folders, databases and git repositories are kept. Your files, app data, developer tools and what macOS manages are never suggested.
+- A folder whose app is open stays put, with a **Quit** button next to it. Your files, app data, developer tools and what macOS manages are never suggested.
 
 Add your own in `~/Library/Application Support/Roomy/known.toml` (yours win), or send a pull request. `roomy known <folder>` shows what Roomy knows about any path.
 
@@ -105,18 +105,20 @@ Add your own in `~/Library/Application Support/Roomy/known.toml` (yours win), or
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/ai-scan-dark.png">
-    <img src="docs/images/ai-scan.png" width="640" alt="AI Scan: Quick Scan and Scan with Claude buttons, Claude's overview, three folders marked probably not needed, each labelled Roomy knows it, an Add 3 to Review button, and folders Roomy keeps">
+    <img src="docs/images/ai-scan.png" width="640" alt="AI Scan: Claude's overview, two ticked folders that are probably not needed, one marked not sure with its details open, a folder Roomy keeps, and a Clean button">
   </picture>
 </p>
 
-Instead of asking about folders one by one, let an AI read the map of the whole disk in one request and suggest what could go. It uses the AI you already have: **Claude** (Claude Code), **Codex** (the Codex CLI) or **Gemini** (the Antigravity CLI, `agy`), on your own subscription or API key. There's no Roomy account and no key to paste.
+Instead of asking about folders one by one, press **Scan** once and let an AI read the map of the whole disk and suggest what could go. You see each step and the time it takes, and can cancel at any point. It uses the AI you already have: **Claude** (Claude Code), **Codex** (the Codex CLI) or **Gemini** (the Antigravity CLI, `agy`), on your own subscription or API key. There's no Roomy account and no key to paste.
 
-- **It asks first.** You see *exactly what's sent* before you press **Scan**: folder names and sizes, never file contents. Paths start at `~`, so your username isn't sent. Documents, Desktop, Movies, Pictures and Music go as totals only, unless you turn on sharing their contents.
+- **You know what it sends.** **See what's sent** shows the exact text before you press **Scan**: folder names and sizes, never file contents. Paths start at `~`, so your username isn't sent. Documents, Desktop, Movies, Pictures and Music go as totals only, unless you turn on sharing their contents.
 - **Cheap, fast models.** Roomy asks for each AI's cheapest fast model: Claude Haiku, Codex's "fast and affordable" model (GPT-6-Luna today, read from Codex's own model list) with low reasoning, and Gemini Flash. Explaining folders is an easy task, so it uses less of your plan and answers sooner. In Settings > AI, each AI has its own model picker, filled from the tool itself (`codex debug models`, `agy models`; for Claude Code, Haiku, Sonnet and Opus). Pick any model, or the tool's own default.
 - **Locked down.** Claude runs with no tools, no MCP servers and no saved session. Codex and Gemini run in their read-only sandboxes. Each runs in an empty temporary folder.
 - **Roomy checks every answer.** Paths that aren't on the map, duplicates and folders inside another suggestion are dropped. Roomy then inspects each folder for real and makes the call itself with fixed rules. The AI only says what a folder is and whether it comes back by itself.
 - **Hard limits.** Data of running apps, folders with databases, your own folders and git repositories are always kept. "Leftover of a removed app" needs proof that the app is gone.
-- **You decide.** Tick what you agree with and **Add to Review**. The folders then show up under *Review first* in Clean and go through every normal check, your confirmation and the Trash. AI never deletes anything.
+- **Three clear groups.** *Probably not needed* starts ticked, *Not sure* never does, and *Roomy keeps these* can't be ticked at all. Click a row to see what it is and why.
+- **Clean right there.** The **Clean** button asks you to confirm, checks each folder again and moves it to the Trash, the same way the Clean tab does. AI never deletes anything.
+- **The last result stays**, even after you quit Roomy, without folders that are gone by then.
 
 On a real Mac with 196 GB used, Gemini answered in 17 s, Claude in 36 s and Codex in 87 s. They suggested 9, 8 and 12 folders to review, all caches, installers or leftovers that come back by themselves.
 
@@ -185,7 +187,7 @@ Click **macOS & system data** at the bottom of the Space Map to see what it hold
 
 ## What it finds
 
-96 rules ship with Roomy, plus built-in **finders** for things a path pattern can't describe.
+99 rules ship with Roomy, plus built-in **finders** for things a path pattern can't describe.
 
 | Area | Examples |
 |---|---|
@@ -195,9 +197,11 @@ Click **macOS & system data** at the bottom of the Space Map to see what it hold
 | **Video and photo** | Final Cut Pro and iMovie render files, DaVinci Resolve's render cache, Premiere and After Effects media cache; Final Cut proxies, old library backups and Lightroom previews under Review |
 | **Browsers** | Chrome, Brave, Edge, Arc, Vivaldi and Firefox page caches (never history, logins or tabs) |
 | **Xcode** | DerivedData, old device support files, archives, simulator caches and the caches and downloaded assets inside each simulator, **unused Simulator runtimes** (5–10 GB each), **a beta runtime once its final release is installed**, broken simulators |
+| **Known folders** | Caches, downloaded AI models, build output, logs and installers on [Roomy's list](rules/known.toml) that no other rule covers. Always under Review |
 | **Old projects** | Whole git projects untouched for 6 months, but only when every file is committed and every commit is pushed |
 | **Git** | Unpacked objects that `git gc` packs together |
 | **Unused apps** | Apps not opened in 4 months, using the last-opened date macOS keeps |
+| **Developer extras** | Python environments left outside any project and unused for 2 weeks, and Rust's offline documentation. Under Review |
 | **Unused tools** | Global npm, uv and pipx tools whose commands haven't run in 2 months, going by when their files were last read. Removed with `npm uninstall -g`, `uv tool uninstall` or `pipx uninstall` |
 | **Big forgotten files** | Files over 500 MB in Downloads, and disk images, installers, app packages and archives in Desktop and Documents, not opened in 6 months. Always under Review, never ticked for you, and they go to the Trash. Your documents, photos and videos are never listed |
 | **AI agent leftovers** | Test builds and screenshots in Claude Code's temp folders (untouched for 3 days), screenshots saved by Claude Code and Antigravity (a week old), Playwright test leftovers. Always under Review; your conversations and projects stay |

@@ -88,15 +88,22 @@ final class CleanerStore {
     }
     enum AIScanState: Equatable {
         case idle
-        case working(String)
+        case working(AIScanStep)
         case ready
         case failed(String)
     }
 
     private(set) var aiScanState: AIScanState = .idle
+    /// The last result. It stays between launches.
     private(set) var aiScan: AIScanResult?
-    /// Suggestions ticked to add to Review.
+    /// When the scan that's running started.
+    private(set) var aiScanStarted: Date?
+    /// Suggestions ticked for cleaning.
     var aiSelected: Set<String> = []
+    @ObservationIgnored private var aiTask: Task<Void, Never>?
+    @ObservationIgnored private var mapTask: Task<Void, Never>?
+    /// What the last clean really removed.
+    @ObservationIgnored private var cleanedPaths: Set<String> = []
     /// Send the contents of Documents, Desktop and media folders too.
     var aiScanIncludesPersonal: Bool {
         didSet { defaults.set(aiScanIncludesPersonal, forKey: Keys.aiPersonal) }
@@ -161,6 +168,11 @@ final class CleanerStore {
         hasSeenIntro = defaults.bool(forKey: Keys.intro)
         lowSpaceAlerts = defaults.bool(forKey: Keys.lowSpace)
         aiScanIncludesPersonal = defaults.bool(forKey: Keys.aiPersonal)
+        if let saved = AIScanResult.load(userRules.scanFile) {
+            aiScan = saved
+            aiScanState = .ready
+            aiSelected = Set(saved.items(.suggested).map(\.path))
+        }
     }
 
     var storage: StorageBreakdown? {
@@ -242,6 +254,7 @@ final class CleanerStore {
         busy = true
         defer { busy = false }
         summary = nil
+        cleanedPaths = []
         let names = Dictionary(items.map { ($0.path, $0.name) }, uniquingKeysWith: { first, _ in first })
         var s = CleanSummary()
         var total = items.count
@@ -255,7 +268,9 @@ final class CleanerStore {
                 case .item(let it):
                     let name = !it.name.isEmpty ? it.name : names[it.path] ?? URL(fileURLWithPath: it.path).lastPathComponent
                     switch it.outcome {
-                    case .cleaned: s.cleaned += 1
+                    case .cleaned:
+                        s.cleaned += 1
+                        cleanedPaths.insert(it.path)
                     case .skipped(let reason): s.skipped.append(SummaryLine(name: name, path: it.path, reason: reason))
                     case .failed(_, let error): s.failed.append(SummaryLine(name: name, path: it.path, reason: error))
                     }
@@ -373,8 +388,6 @@ final class CleanerStore {
                                     apps: AIScanPrompt.installedApps(home: userRules.home))
     }
 
-    /// Map the disk if needed, let the AI read all of it in one request,
-    /// then check each folder it names the same way as "What is this?".
     /// Ask the AI about a folder Roomy already knows, for more detail. If
     /// that fails, Roomy's own answer comes back.
     func askAI(_ path: String) async {
@@ -384,42 +397,100 @@ final class CleanerStore {
         if case .ready(_, nil) = insights[path], adviceError != nil { insights[path] = .ready(clues, known) }
     }
 
-    /// Roomy's own list of known folders, checked against the map: instant,
-    /// offline, no AI needed.
-    func runQuickScan() async {
-        if case .working = aiScanState { return }
-        aiScanState = .working("Mapping the disk…")
-        if diskMap == nil { await loadMap() }
-        guard let map = diskMap else {
-            aiScanState = .failed("Roomy couldn't map the disk.")
-            return
-        }
-        aiScanState = .working("Checking the folders Roomy knows…")
-        let found = await knownSuggestions(map, besides: [])
-        let review = found.filter { $0.advice.verdict == .review }
-        let overview = review.isEmpty
-            ? "Roomy's list of known folders found nothing more worth removing beyond what Clean already finds."
-            : "Roomy recognized \(review.count) folder\(review.count == 1 ? "" : "s") worth a look, about \(formatBytes(review.reduce(0) { $0 + $1.bytes })) in all, from its own list of known folders. Nothing was sent anywhere."
-        aiScan = AIScanResult(overview: overview, suggestions: found, advisor: "Roomy", date: .now)
-        aiSelected = Set(review.filter { !isAccepted($0.path) }.map(\.path))
-        aiScanState = .ready
+    /// Map the disk ahead of time, so a scan rarely has to wait for it.
+    func prepareAIScan() async {
+        if diskMap == nil || mapIsStale { await loadMap() }
     }
 
-    /// The known folders worth a look, checked one by one like an AI's
-    /// suggestions, leaving out any that overlap `besides`.
-    private func knownSuggestions(_ map: DiskMap, besides: [String]) async -> [AISuggestion] {
-        let overlaps = { (p: String) in besides.contains { $0 == p || p.hasPrefix($0 + "/") || $0.hasPrefix(p + "/") } }
-        let nodes = AIScanPrompt.knownCandidates(map, home: userRules.home).filter { !overlaps($0.path) }
-        let engine = engine
-        let clues = await withTaskGroup(of: (String, FolderClues?).self) { group in
-            for n in nodes { group.addTask { (n.path, try? await engine.inspect(path: n.path)) } }
-            var out: [String: FolderClues] = [:]
-            for await (path, c) in group { out[path] = c }
-            return out
+    func startAIScan() {
+        guard beginAIScan() else { return }
+        aiTask = Task { await performAIScan() }
+    }
+
+    /// Stop waiting and stop the AI tool. The last result stays.
+    func cancelAIScan() {
+        guard case .working = aiScanState else { return }
+        aiTask?.cancel()
+        aiTask = nil
+        aiScanState = aiScan == nil ? .idle : .ready
+    }
+
+    func runAIScan() async {
+        guard beginAIScan() else { return }
+        await performAIScan()
+    }
+
+    private func beginAIScan() -> Bool {
+        if case .working = aiScanState { return false }
+        aiScanState = .working(.mapping)
+        aiScanStarted = .now
+        return true
+    }
+
+    /// Map the disk if needed, let the AI read all of it in one request, then
+    /// look into each folder it names and decide. A cancelled scan changes
+    /// nothing after the moment it was cancelled.
+    private func performAIScan() async {
+        await prepareAIScan()
+        guard !Task.isCancelled else { return }
+        guard let map = diskMap, let prompt = aiScanPreview else {
+            aiScanState = .failed("Roomy couldn't map the disk, so there's nothing to send.")
+            return
         }
-        return nodes.compactMap { n in
-            guard let c = clues[n.path], let advice = AdvisorPrompt.known(c, home: userRules.home) else { return nil }
-            return AISuggestion(path: n.path, name: suggestionName(n, c.known), bytes: n.bytes, advice: advice)
+        let advisor = advisor
+        let home = userRules.home
+        aiScanState = .working(.reading)
+        do {
+            let data = try await advisor.request(system: AIScanPrompt.instructions, prompt: prompt,
+                                                 schema: AIScanPrompt.schema, timeout: 600)
+            guard !Task.isCancelled else { return }
+            let reply = try JSONDecoder().decode(AIScanReply.self, from: data)
+            aiScanState = .working(.checking)
+            let listed = result?.findings ?? []
+            let isNew = { (n: MapNode) in !AIScanPrompt.isListed(n.path, bytes: n.bytes, in: listed) }
+            let named = AIScanPrompt.validate(reply, map: map, home: home).filter { isNew($0.node) }
+            // Known folders the scan for Clean stays out of (app containers) or the AI missed.
+            let more = AIScanPrompt.knownCandidates(map, home: home).filter { n in
+                isNew(n) && !named.contains { $0.node.path == n.path || n.path.hasPrefix($0.node.path + "/") || $0.node.path.hasPrefix(n.path + "/") }
+            }
+            let clues = await inspectAll(named.map(\.node.path) + more.map(\.path))
+            guard !Task.isCancelled else { return }
+            var found = named.map { node, item in
+                AISuggestion.judge(path: node.path, name: suggestionName(node, clues[node.path]?.known), bytes: node.bytes,
+                                   what: item.what, kind: item.kind, regrows: item.regrows, clues: clues[node.path], home: home)
+            }
+            found += more.compactMap { n in
+                guard let c = clues[n.path], let k = c.known, let known = AdvisorPrompt.known(c, home: home) else { return nil }
+                return AISuggestion.judge(path: n.path, name: suggestionName(n, k), bytes: n.bytes, what: known.summary,
+                                          kind: known.kind, regrows: known.regrows, clues: c, home: home)
+            }
+            found.sort { $0.bytes > $1.bytes }
+            let scan = AIScanResult(overview: reply.overview, suggestions: found, advisor: advisor.name, date: .now)
+            aiScan = scan
+            aiSelected = Set(scan.items(.suggested).map(\.path))
+            aiScanState = .ready
+            try? scan.save(userRules.scanFile)
+        } catch {
+            guard !Task.isCancelled else { return }
+            aiScanState = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Look into several folders, a few at a time.
+    private func inspectAll(_ paths: [String]) async -> [String: FolderClues] {
+        let engine = engine
+        return await withTaskGroup(of: (String, FolderClues?).self) { group in
+            var rest = paths.makeIterator()
+            func next() {
+                if let p = rest.next() { group.addTask { (p, try? await engine.inspect(path: p)) } }
+            }
+            for _ in 0..<6 { next() }
+            var out: [String: FolderClues] = [:]
+            for await (path, c) in group {
+                out[path] = c
+                next()
+            }
+            return out
         }
     }
 
@@ -428,73 +499,58 @@ final class CleanerStore {
         return n.kind == .bundle ? (n.name as NSString).deletingPathExtension : n.name
     }
 
-    func runAIScan() async {
-        if case .working = aiScanState { return }
-        aiScanState = .working("Mapping the disk…")
-        // Use the map whose text you were shown; map only if there is none yet.
-        if diskMap == nil { await loadMap() }
-        guard diskMap != nil, let prompt = aiScanPreview, let map = diskMap else {
-            aiScanState = .failed("Roomy couldn't map the disk, so there's nothing to send.")
-            return
-        }
-        let advisor = advisor
-        aiScanState = .working("\(advisor.name) is reading the map…")
-        do {
-            let data = try await advisor.request(system: AIScanPrompt.instructions, prompt: prompt,
-                                                 schema: AIScanPrompt.schema, timeout: 600)
-            let reply = try JSONDecoder().decode(AIScanReply.self, from: data)
-            aiScanState = .working("Checking each folder…")
-            var found: [AISuggestion] = []
-            for (node, item) in AIScanPrompt.validate(reply, map: map, home: userRules.home) {
-                let advice: FolderAdvice
-                let clues = try? await engine.inspect(path: node.path)
-                if let clues, let known = AdvisorPrompt.known(clues, home: userRules.home), clues.known?.isGeneral == false {
-                    // Roomy knows this folder by name: its own label wins.
-                    advice = known
-                } else if let clues {
-                    advice = AdvisorPrompt.advice(summary: item.what, kind: item.kind, regrows: item.regrows,
-                                                  clues: clues, home: userRules.home)
-                } else {
-                    advice = FolderAdvice(summary: item.what, kind: item.kind, regrows: item.regrows, verdict: .keep,
-                                          why: "Roomy couldn't look inside it, so it stays.", override: nil)
-                }
-                found.append(AISuggestion(path: node.path, name: suggestionName(node, clues?.known), bytes: node.bytes, advice: advice))
-            }
-            aiScanState = .working("Adding the folders Roomy knows…")
-            found += await knownSuggestions(map, besides: found.map(\.path))
-            found.sort { $0.bytes > $1.bytes }
-            aiScan = AIScanResult(overview: reply.overview, suggestions: found, advisor: advisor.name, date: .now)
-            aiSelected = Set(found.filter { $0.advice.verdict == .review && !isAccepted($0.path) }.map(\.path))
-            aiScanState = .ready
-        } catch {
-            aiScanState = .failed(error.localizedDescription)
-        }
+    /// Look at a suggestion again, after its app was quit.
+    func recheckAISuggestion(_ path: String) async {
+        guard let s = aiScan?.suggestions.first(where: { $0.path == path }),
+              let clues = try? await engine.inspect(path: path) else { return }
+        let again = AISuggestion.judge(path: path, name: s.name, bytes: s.bytes, what: s.advice.summary, kind: s.advice.kind,
+                                       regrows: s.advice.regrows, clues: clues, home: userRules.home)
+        guard let i = aiScan?.suggestions.firstIndex(where: { $0.path == path }) else { return }
+        aiScan?.suggestions[i] = again
+        if again.group == .suggested { aiSelected.insert(path) }
+        try? aiScan?.save(userRules.scanFile)
     }
 
-    /// Add the ticked suggestions as rules: they show up under Review first
-    /// and go through every check, your confirmation and the Trash.
-    func addAISuggestions() async {
-        guard let result = aiScan else { return }
-        let picked = result.suggestions.filter { aiSelected.contains($0.path) }
+    /// The ticked suggestions, as items to confirm. Biggest first.
+    var aiFindings: [Finding] {
+        (aiScan?.suggestions ?? []).filter { $0.choosable && aiSelected.contains($0.path) }.map(\.finding)
+    }
+
+    /// Clean suggestions you ticked and confirmed: each becomes a Review rule,
+    /// then goes through the engine like everything else (checked again, to
+    /// the Trash). What it skips stays in the list.
+    func cleanAISuggestions(_ items: [Finding]) async {
+        guard !busy, let scan = aiScan else { return }
+        let picked = scan.suggestions.filter { s in s.choosable && items.contains { $0.path == s.path } }
         guard !picked.isEmpty else { return }
         do {
             for s in picked {
-                let by = s.advice.fromRoomy ? "From Roomy's list of known folders" : "Suggested by \(result.advisor) in an AI scan"
-                let explain = "\(s.advice.summary) \(s.advice.why) (\(by); you agreed to review it.)"
-                try userRules.add(path: s.path, name: s.name, explain: explain)
+                let by = s.advice.fromRoomy ? "From Roomy's list of known folders" : "Suggested by \(scan.advisor) in an AI scan"
+                try userRules.add(path: s.path, name: s.name,
+                                  explain: "\(s.advice.summary) \(s.advice.why) (\(by); you agreed to review it.)")
                 accepted.insert(s.path)
             }
         } catch {
             aiScanState = .failed("Couldn't save the rules: \(error.localizedDescription)")
+            return
         }
-        aiSelected = []
-        if diskMap != nil { mapIsStale = true }
-        await scan()
+        await clean(picked.map(\.finding))
+        aiScan?.suggestions.removeAll { cleanedPaths.contains($0.path) }
+        aiSelected.subtract(cleanedPaths)
+        try? aiScan?.save(userRules.scanFile)
     }
 
-    /// Map where the disk space goes. Read-only, so it may run next to a scan.
+    /// Map where the disk space goes. Read-only, so it may run next to a
+    /// scan. Asking again while it runs waits for the same map.
     func loadMap() async {
-        guard mapState != .loading else { return }
+        if let mapTask { return await mapTask.value }
+        let task = Task { await performMap() }
+        mapTask = task
+        await task.value
+    }
+
+    private func performMap() async {
+        defer { mapTask = nil }
         mapState = .loading
         do {
             diskMap = try await engine.map()

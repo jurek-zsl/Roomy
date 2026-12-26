@@ -27,7 +27,7 @@ struct ContentView: View {
             } else if store.hasSeenIntro && tab == .apps {
                 UninstallView(uninstaller: store.uninstaller)
             } else if store.hasSeenIntro && tab == .ai {
-                AIScanView(goToClean: { tab = .clean })
+                AIScanView(confirm: confirmAI)
             } else {
                 content
             }
@@ -69,7 +69,7 @@ struct ContentView: View {
                 }
             }
             .sheet(item: $confirming) { pending in
-                ConfirmSheet(items: pending.list)
+                ConfirmSheet(items: pending.list, fromAI: pending.fromAI)
             }
             .sheet(isPresented: summaryShown) {
                 if let s = store.summary { SummarySheet(summary: s) }
@@ -127,6 +127,10 @@ struct ContentView: View {
         }
     }
 
+    private func confirmAI(_ items: [Finding]) {
+        confirming = Pending(list: items, fromAI: true)
+    }
+
     private var inspectorShown: Binding<Bool> {
         Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })
     }
@@ -141,6 +145,7 @@ struct ContentView: View {
 private struct Pending: Identifiable {
     let id = UUID()
     let list: [Finding]
+    var fromAI = false
 }
 
 private struct Header: View {
@@ -193,7 +198,11 @@ private struct BottomBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            status
+            WorkStatus {
+                let n = store.selectedItems.count
+                Text(n == 0 ? "Tick what you want to clean." : "\(n) \(n == 1 ? "item" : "items") ticked. Nothing is removed until you confirm.")
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             let items = store.selectedItems
             Button {
@@ -212,8 +221,14 @@ private struct BottomBar: View {
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
     }
+}
 
-    @ViewBuilder private var status: some View {
+/// What Roomy is doing right now, at the bottom of a list.
+struct WorkStatus<Idle: View>: View {
+    @Environment(CleanerStore.self) private var store
+    @ViewBuilder let idle: () -> Idle
+
+    var body: some View {
         switch store.phase {
         case .scanning:
             HStack(spacing: 8) {
@@ -234,9 +249,7 @@ private struct BottomBar: View {
                 .foregroundStyle(.red)
                 .lineLimit(2)
         case .idle:
-            let n = store.selectedItems.count
-            Text(n == 0 ? "Tick what you want to clean." : "\(n) \(n == 1 ? "item" : "items") ticked. Nothing is removed until you confirm.")
-                .foregroundStyle(.secondary)
+            idle()
         }
     }
 }

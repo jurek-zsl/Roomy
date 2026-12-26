@@ -20,6 +20,8 @@ pub struct Found {
     /// Size when the finder already knows it (simulator runtimes); otherwise
     /// the folder is measured like any other.
     pub bytes: Option<u64>,
+    /// What the finder measured itself, so the scan needn't do it again.
+    pub size: Option<crate::size::Size>,
     /// One or two sentences of context ("Last opened 7 months ago.").
     pub detail: Option<String>,
     /// Fills `{id}` in the rule's clean command.
@@ -470,6 +472,7 @@ pub fn simulator_runtimes(
                 label: Some(format!("{label} Simulator runtime")),
                 path: PathBuf::from(str_of(rt, "path")),
                 bytes: rt["sizeBytes"].as_u64(),
+                size: None,
                 detail: Some(detail),
                 id: Some(str_of(rt, "identifier")),
                 blocked: None,
@@ -1009,6 +1012,175 @@ pub fn app_caches(
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+// ------------------------------------------------------- known folders
+
+/// Folders on Roomy's list that are worth removing and that no other rule
+/// deals with: `taken` holds what the other rules found. One of those at,
+/// inside or around a known folder wins, so nothing is listed twice and a
+/// safe item never turns into one to review.
+pub fn known_folders(
+    found: Vec<(PathBuf, crate::known::Known)>,
+    taken: &[PathBuf],
+    home: &Path,
+    env: &Env,
+    min_bytes: u64,
+) -> Vec<Found> {
+    found
+        .into_par_iter()
+        .map(|(p, k)| match p.strip_prefix("/private") {
+            // The same place, written the way the cleaner's guard knows it.
+            Ok(rest) if rest.starts_with("var/folders") => (Path::new("/").join(rest), k),
+            _ => (p, k),
+        })
+        .filter(|(p, _)| !taken.iter().any(|t| t.starts_with(p) || p.starts_with(t)))
+        // Most are tiny: a quick measure saves looking into them.
+        .map(|(p, k)| (crate::size::measure(&p), p, k))
+        .filter(|(size, _, _)| size.on_disk >= min_bytes.max(1))
+        .filter_map(|(size, path, k)| {
+            let c = crate::inspect::inspect(
+                &path,
+                home,
+                Path::new("/Applications"),
+                "",
+                env,
+                SystemTime::now(),
+            )?;
+            // Databases and git repositories are more than a cache.
+            let more = |m: &String| m.contains("databases") || m.contains("git repository");
+            if c.markers.iter().any(more) {
+                return None;
+            }
+            let mut detail = k.what.clone();
+            if let Some(how) = &k.how {
+                detail.push_str(&format!(" Best way: {}.", how.trim_end_matches('.')));
+            }
+            let label = match c.owner.filter(|_| k.is_general()) {
+                Some(o) => {
+                    let app = env
+                        .open_owner(&o.name)
+                        .or_else(|| app_named(&o.name))
+                        .unwrap_or(o.name);
+                    let what = if k.kind == "cache" { "cache" } else { "logs" };
+                    format!("{app} {what}")
+                }
+                None => k.name.clone(),
+            };
+            Some(Found {
+                path,
+                label: Some(label),
+                size: Some(size),
+                detail: Some(detail),
+                ..Found::default()
+            })
+        })
+        .collect()
+}
+
+// ------------------------------------------------------- developer tools
+
+/// What a Python environment is made of. Anything else in it is yours.
+const ENV_PARTS: &[&str] = &[
+    "bin",
+    "include",
+    "lib",
+    "lib64",
+    "share",
+    "etc",
+    "pyvenv.cfg",
+    ".gitignore",
+    ".lock",
+    "CACHEDIR.TAG",
+    ".DS_Store",
+];
+
+/// Python environments directly in your home folder (and virtualenvwrapper's
+/// folder) that nothing changed for `idle_days`. When you keep files of your
+/// own in one, only its packages (`lib`) are offered.
+pub fn python_envs(
+    home: &Path,
+    env: &Env,
+    now: SystemTime,
+    idle_days: u64,
+    min_bytes: u64,
+) -> Vec<Found> {
+    let quiet_since = now - Duration::from_secs(idle_days * DAY);
+    [home.to_path_buf(), home.join(".virtualenvs")]
+        .iter()
+        .filter_map(|d| fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p.join("pyvenv.cfg").is_file())
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .filter(|p| fs::symlink_metadata(p.join("lib")).is_ok_and(|m| m.is_dir()))
+        .filter(|p| !crate::scan::changed_since(p, quiet_since))
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            let mut yours: Vec<String> = fs::read_dir(&p)
+                .ok()?
+                .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect::<Result<_, _>>()
+                .ok()?;
+            yours.retain(|n| !ENV_PARTS.contains(&n.as_str()));
+            yours.sort();
+            let path = if yours.is_empty() {
+                p.clone()
+            } else {
+                p.join("lib")
+            };
+            let size = crate::size::measure(&path);
+            if size.on_disk < min_bytes {
+                return None;
+            }
+            let mut detail = format!("Nothing in it has changed for {}.", span(idle_days));
+            if let Some(first) = yours.first() {
+                let more = match yours.len() {
+                    1 => String::new(),
+                    n => format!(" and {} more", n - 1),
+                };
+                detail.push_str(&format!(
+                    " Only the packages go: your own files next to them ({first}{more}) stay."
+                ));
+            }
+            let inside = format!("{}/", p.to_string_lossy());
+            let running = env.args.iter().any(|a| a.contains(&inside));
+            Some(Found {
+                path,
+                label: Some(format!("Python environment {name}")),
+                size: Some(size),
+                detail: Some(detail),
+                blocked: running.then(|| "a program from this environment is running".into()),
+                ..Found::default()
+            })
+        })
+        .collect()
+}
+
+/// The offline manual rustup installs with each Rust toolchain. Removed with
+/// rustup, which then stops downloading it on every update.
+pub fn rust_docs(home: &Path) -> Vec<Found> {
+    let Ok(rd) = fs::read_dir(home.join(".rustup/toolchains")) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let toolchain = e.file_name().to_string_lossy().into_owned();
+            let path = e.path().join("share/doc/rust");
+            path.join("html").is_dir().then(|| Found {
+                path,
+                label: Some(format!(
+                    "Offline Rust docs ({})",
+                    toolchain.split('-').next().unwrap_or(&toolchain)
+                )),
+                id: Some(toolchain.clone()),
+                ..Found::default()
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1570,5 +1742,126 @@ regrows = "yes"
                 .iter()
                 .all(|f| f.id.as_deref() != Some("old-tool"))
         );
+    }
+
+    fn put(p: &Path, bytes: usize) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, vec![1u8; bytes]).unwrap();
+    }
+
+    fn quiet_env(args: &[&str]) -> Env {
+        let env = Env::from_parts(&[], args);
+        env.open.set(OpenApps { ids: vec![] }).ok().unwrap();
+        env
+    }
+
+    #[test]
+    fn known_folders_step_aside_for_other_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let known = |kind: &str, how: Option<&str>| crate::known::Known {
+            name: "Models".into(),
+            owner: "Tool".into(),
+            what: "Downloaded models.".into(),
+            kind: kind.into(),
+            regrows: "yes".into(),
+            how: how.map(String::from),
+            inside: false,
+            running: false,
+        };
+        for d in [
+            "free",
+            "whole",
+            "has-rule-inside",
+            "has-db",
+            "repo",
+            "small",
+        ] {
+            put(
+                &h.join(format!(".{d}/sub/file.bin")),
+                if d == "small" { 10 } else { 2_000_000 },
+            );
+        }
+        put(&h.join(".has-db/data.sqlite"), 2_000_000);
+        fs::create_dir_all(h.join(".repo/.git")).unwrap();
+        let list = |names: &[&str]| -> Vec<_> {
+            names
+                .iter()
+                .map(|n| (h.join(n), known("aiModels", Some("tool clean"))))
+                .collect()
+        };
+        let taken = [h.join(".whole"), h.join(".has-rule-inside/sub")];
+        let all = [
+            ".free",
+            ".whole",
+            ".has-rule-inside",
+            ".has-db",
+            ".repo",
+            ".small",
+        ];
+        let got = known_folders(list(&all), &taken, h, &quiet_env(&[]), 1_000_000);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].path, h.join(".free"));
+        assert_eq!(got[0].label.as_deref(), Some("Models"));
+        assert_eq!(
+            got[0].detail.as_deref(),
+            Some("Downloaded models. Best way: tool clean.")
+        );
+    }
+
+    #[test]
+    fn python_environments_never_take_your_files() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        for e in ["plain-env", "story-env", "code"] {
+            put(
+                &h.join(e).join("lib/python3.12/site-packages/torch.dylib"),
+                2_000_000,
+            );
+            put(&h.join(e).join("bin/python"), 10);
+            if e != "code" {
+                put(&h.join(e).join("pyvenv.cfg"), 10);
+            }
+        }
+        put(&h.join("story-env/story.wav"), 10);
+        put(&h.join("story-env/read_story.py"), 10);
+        let later = SystemTime::now() + Duration::from_secs(20 * DAY);
+        let mut got = python_envs(h, &quiet_env(&[]), later, 14, 1_000_000);
+        got.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0].path, h.join("plain-env"));
+        assert_eq!(got[1].path, h.join("story-env/lib"), "only the packages");
+        assert!(
+            got[1]
+                .detail
+                .as_ref()
+                .unwrap()
+                .contains("(read_story.py and 1 more) stay")
+        );
+        assert!(
+            python_envs(h, &quiet_env(&[]), SystemTime::now(), 14, 1_000_000).is_empty(),
+            "changed today"
+        );
+        let py = format!("{}/plain-env/bin/python app.py", h.display());
+        let busy = python_envs(h, &quiet_env(&[&py]), later, 14, 1_000_000);
+        assert_eq!(busy.iter().filter(|f| f.blocked.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn rust_docs_only_where_the_manual_is() {
+        let home = tempfile::tempdir().unwrap();
+        let t = home.path().join(".rustup/toolchains");
+        put(
+            &t.join("stable-aarch64-apple-darwin/share/doc/rust/html/index.html"),
+            10,
+        );
+        put(
+            &t.join("nightly-aarch64-apple-darwin/share/doc/rust/COPYRIGHT"),
+            10,
+        );
+        let got = rust_docs(home.path());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id.as_deref(), Some("stable-aarch64-apple-darwin"));
+        assert_eq!(got[0].label.as_deref(), Some("Offline Rust docs (stable)"));
     }
 }

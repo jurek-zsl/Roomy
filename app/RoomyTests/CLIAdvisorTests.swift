@@ -108,3 +108,20 @@ private func script(_ body: String, in dir: URL, name: String = "claude") -> URL
     #expect(ToolIcons.appPath(for: .gemini) { installed[$0] } == "/Applications/Antigravity.app", "falls back to the next app")
     #expect(ToolIcons.appPath(for: .claude) { installed[$0] } == nil)
 }
+
+@Test func cancellingStopsTheTool() async throws {
+    let dir = tempDir()
+    let mark = dir.appending(path: "pid")
+    let bin = script("echo $$ > '\(mark.path)'\nexec sleep 30", in: dir)
+    let advisor = CLIAdvisor(tool: .claude, binary: bin.path)
+    let task = Task { try await advisor.request(system: "s", prompt: "p", schema: "{}", timeout: 60) }
+    var pid: pid_t?
+    for _ in 0..<100 where pid == nil {
+        try await Task.sleep(for: .milliseconds(50))
+        pid = (try? String(contentsOf: mark, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+    let running = try #require(pid)
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(kill(running, 0) == -1, "the tool is gone")
+}

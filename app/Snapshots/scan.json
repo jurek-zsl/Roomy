@@ -868,6 +868,28 @@
    "trash_method": {
     "kind": "trash"
    }
+  },
+  {
+   "rule": "known-folder",
+   "category": "known",
+   "risk": "review",
+   "status": "ready",
+   "path": "/Users/you/.cache/huggingface",
+   "bytes_on_disk": 4100000000,
+   "bytes_freed": 4100000000,
+   "files": 212,
+   "clean": "rm -rf '/Users/you/.cache/huggingface'",
+   "explain": "On Roomy's list of known folders: a cache, downloaded models or installers that come back by themselves when they're needed. No other rule covers it, so it's your call.",
+   "name": "Hugging Face models",
+   "section": "review",
+   "method": {
+    "kind": "trash"
+   },
+   "detail": "AI models and datasets Python tools downloaded from Hugging Face. They download again the next time a program needs them. Best way: hf cache scan, then hf cache delete.",
+   "label": "Hugging Face models",
+   "trash_method": {
+    "kind": "trash"
+   }
   }
  ]
 }

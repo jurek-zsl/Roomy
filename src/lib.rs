@@ -130,16 +130,18 @@ fn finder_candidates(opts: &ScanOptions, repos: &[PathBuf], env: &Env) -> Vec<sc
                     None => Vec::new(),
                 }
             }
-            rules::FinderKind::AppCaches => {
-                let catalog = known::Catalog::standard(&opts.home);
-                app_caches(
-                    &opts.home.join("Library/Caches"),
-                    &claimed_caches(&opts.rules, i),
-                    &catalog,
-                    env,
-                    min_mb * MB,
-                )
+            rules::FinderKind::AppCaches => app_caches(
+                &opts.home.join("Library/Caches"),
+                &claimed_caches(&opts.rules, i),
+                env.catalog
+                    .get_or_init(|| known::Catalog::standard(&opts.home)),
+                env,
+                min_mb * MB,
+            ),
+            rules::FinderKind::PythonEnvs => {
+                python_envs(&opts.home, env, now, idle_days, min_mb * MB)
             }
+            rules::FinderKind::RustDocs => rust_docs(&opts.home),
             _ => Vec::new(),
         };
         out.extend(found.into_iter().map(|f| scan::Candidate {
@@ -149,6 +151,52 @@ fn finder_candidates(opts: &ScanOptions, repos: &[PathBuf], env: &Env) -> Vec<sc
         }));
     }
     out
+}
+
+/// The rule that lists known folders, and its size limit in MB.
+fn known_rule(opts: &ScanOptions) -> Option<(usize, u64)> {
+    opts.rules
+        .iter()
+        .enumerate()
+        .find_map(|(i, r)| match r.target {
+            rules::Target::Finder {
+                kind: rules::FinderKind::KnownFolders,
+                min_mb,
+                ..
+            } => Some((i, min_mb)),
+            _ => None,
+        })
+}
+
+/// The known folders on this disk that are worth removing.
+fn known_on_disk(opts: &ScanOptions, env: &Env) -> Vec<(PathBuf, known::Known)> {
+    if known_rule(opts).is_none() {
+        return Vec::new();
+    }
+    env.catalog
+        .get_or_init(|| known::Catalog::standard(&opts.home))
+        .removable_folders(&opts.home, rules::user_tmp_root().as_deref())
+}
+
+/// The ones that nothing in `others` covers.
+fn known_candidates(
+    opts: &ScanOptions,
+    folders: Vec<(PathBuf, known::Known)>,
+    others: &[scan::Candidate],
+    env: &Env,
+) -> Vec<scan::Candidate> {
+    let Some((i, min_mb)) = known_rule(opts) else {
+        return Vec::new();
+    };
+    let taken: Vec<PathBuf> = others.iter().map(|c| c.path.clone()).collect();
+    finders::known_folders(folders, &taken, &opts.home, env, min_mb * MB)
+        .into_iter()
+        .map(|f| scan::Candidate {
+            rule: i,
+            path: f.path.clone(),
+            found: Some(f),
+        })
+        .collect()
 }
 
 /// Folders in ~/Library/Caches other rules take care of, as name patterns:
@@ -186,6 +234,7 @@ pub fn tool_output(program: &str, args: &[&str]) -> Option<String> {
 /// Find, measure and check everything. Sorted biggest first.
 pub fn run(opts: &ScanOptions) -> Vec<Finding> {
     let env = Env::capture();
+    env.warm(&opts.home);
     let wants_repos = opts.rules.iter().any(|r| {
         matches!(
             r.target,
@@ -195,25 +244,34 @@ pub fn run(opts: &ScanOptions) -> Vec<Finding> {
             }
         )
     });
-    let mut cands = scan::path_candidates(&opts.rules, &opts.home);
-    let walked = scan::walk_projects(&opts.rules, &opts.walk, wants_repos);
-    cands.extend(walked.candidates);
-    cands.extend(finder_candidates(opts, &walked.repos, &env));
+    let (mut cands, folders) = rayon::join(
+        || {
+            let mut cands = scan::path_candidates(&opts.rules, &opts.home);
+            let walked = scan::walk_projects(&opts.rules, &opts.walk, wants_repos);
+            cands.extend(walked.candidates);
+            cands.extend(finder_candidates(opts, &walked.repos, &env));
+            cands
+        },
+        || known_on_disk(opts, &env),
+    );
     let mut seen = HashSet::new();
     cands.retain(|c| seen.insert(c.path.clone()));
+    let known = known_candidates(opts, folders, &cands, &env);
+    cands.extend(known);
 
     let mut findings: Vec<Finding> = cands
         .par_iter()
         .map(|c| {
             let r = &opts.rules[c.rule];
             let found = c.found.as_ref();
-            let size = match found.and_then(|f| f.bytes) {
-                Some(b) => size::Size {
+            let size = match found.map(|f| (f.size, f.bytes)) {
+                Some((Some(size), _)) => size,
+                Some((None, Some(b))) => size::Size {
                     on_disk: b,
                     freed: b,
                     files: 0,
                 },
-                None => size::measure(&c.path),
+                _ => size::measure(&c.path),
             };
             let mut verdict = verify::verify(&r.checks, &c.path, &env, &opts.home);
             if let Some(why) = found.and_then(|f| f.blocked.clone()) {

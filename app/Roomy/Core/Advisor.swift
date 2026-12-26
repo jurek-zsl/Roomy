@@ -100,7 +100,7 @@ enum AdviceVerdict: String, Codable, Sendable {
     case review
 }
 
-struct FolderAdvice: Equatable, Sendable {
+struct FolderAdvice: Equatable, Codable, Sendable {
     var summary: String
     var kind: FolderKind
     var regrows: Regrows
@@ -237,33 +237,40 @@ enum AdvisorPrompt {
         return lines.joined(separator: "\n")
     }
 
-    /// Roomy's own limits on top of the model: some answers are never "review".
     /// Folders that hold what you made; Downloads is left out on purpose.
     static let yourFolders = ["Documents", "Desktop", "Movies", "Pictures", "Music"]
 
+    /// Roomy's own limits on top of the model: some answers are never "review".
     static func guarded(_ a: FolderAdvice, _ c: FolderClues, home: String = NSHomeDirectory()) -> FolderAdvice {
+        guard a.verdict == .review, let limit = limit(a.kind, c, home: home) else { return a }
         var a = a
-        guard a.verdict == .review else { return a }
-        if let top = yourFolders.first(where: { c.path.hasPrefix(home + "/" + $0 + "/") }) {
-            a.verdict = .keep
-            a.override = "It's inside your \(top) folder, so Roomy leaves it to you."
-        } else if a.kind == .userFiles {
-            a.verdict = .keep
-            a.override = "Roomy never suggests removing your own files."
-        } else if a.kind == .appData, c.owner?.installed == true {
-            a.verdict = .keep
-            a.override = "\(c.owner!.name) is installed, so its data stays."
-        } else if c.owner?.running == true {
-            a.verdict = .keep
-            a.override = "\(c.owner!.name) is running and using it."
-        } else if c.markers.contains(where: { $0.contains("databases") }), a.kind != .leftover {
-            a.verdict = .keep
-            a.override = "It has databases, which usually hold an app's own data."
-        } else if c.markers.contains(where: { $0.contains("git repository") }) {
-            a.verdict = .keep
-            a.override = "It's a git repository; Roomy's old-project check handles those."
-        }
+        a.verdict = .keep
+        a.override = limit
         return a
+    }
+
+    /// Why this folder has to stay, whatever anyone says about it; nil when
+    /// no limit applies.
+    static func limit(_ kind: FolderKind, _ c: FolderClues, home: String = NSHomeDirectory()) -> String? {
+        if let top = yourFolders.first(where: { c.path.hasPrefix(home + "/" + $0 + "/") }) {
+            return "It's inside your \(top) folder, so Roomy leaves it to you."
+        }
+        if kind == .userFiles {
+            return "Roomy never suggests removing your own files."
+        }
+        if kind == .appData, let owner = c.owner, owner.installed == true {
+            return "\(owner.name) is installed, so its data stays."
+        }
+        if let owner = c.owner, owner.running {
+            return "\(owner.name) is running and using it."
+        }
+        if c.markers.contains(where: { $0.contains("databases") }), kind != .leftover {
+            return "It has databases, which usually hold an app's own data."
+        }
+        if c.markers.contains(where: { $0.contains("git repository") }) {
+            return "It's a git repository; Roomy's old-project check handles those."
+        }
+        return nil
     }
 }
 
@@ -280,6 +287,9 @@ struct UserRules: Sendable {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "Roomy")
         return UserRules(file: dir.appending(path: "rules.toml"), home: NSHomeDirectory())
     }
+
+    /// The last AI scan, next to the rules.
+    var scanFile: URL { file.deletingLastPathComponent().appending(path: "ai-scan.json") }
 
     var exists: Bool { FileManager.default.fileExists(atPath: file.path) }
 
